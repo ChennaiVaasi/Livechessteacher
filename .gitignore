@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.venv-*/
+
+# Local machine setup (absolute paths)
+.claude/
+
+# Engines and tablebases: download separately (see README)
+engines/
+
+# Maia-3 clone: AGPL-3.0, clone it yourself (see README "Connecting Maia-3")
+vendor/
+
+# Generated data: databases, caches, training shards, checkpoints, sample games
+data/
+*.db
+*.db-wal
+*.db-shm
+*.npz
+*.pt
+*.jsonl

@@ -1,0 +1,1 @@
+"""CircleChess Teacher Engine — MVP."""

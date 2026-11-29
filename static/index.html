@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chess Lab</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">♞</span><div><strong>Chess Lab</strong><small>CircleChess Teacher Engine · internal</small></div></div>
+  <div id="engine-status" class="chips"></div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="live" class="active">Live teacher</button>
+  <button data-tab="position">Position</button>
+  <button data-tab="predict">Predict</button>
+  <button data-tab="features">Features</button>
+  <button data-tab="compare">Compare</button>
+  <button data-tab="compose">Compose</button>
+  <button data-tab="review">Game review</button>
+  <button data-tab="simulate">Simulate</button>
+  <button data-tab="teach">Teach</button>
+  <button data-tab="library">Library</button>
+</nav>
+
+<main class="layout">
+  <!-- ======================= board column ======================= -->
+  <section class="board-col">
+    <div class="board-wrap"><div id="board" class="board"></div></div>
+    <div class="board-bar">
+      <button id="btn-flip" title="Flip board">⇅ Flip</button>
+      <button id="btn-undo" title="Back">← Back</button>
+      <button id="btn-start">Start pos</button>
+      <label class="toggle"><input type="checkbox" id="tg-heat"> Heat map</label>
+      <label class="toggle"><input type="checkbox" id="tg-edit"> Edit</label>
+    </div>
+    <div id="palette" class="palette hidden"></div>
+    <div class="fen-row">
+      <input id="fen" spellcheck="false" aria-label="FEN">
+      <button id="btn-load" class="primary">Load</button>
+    </div>
+    <div id="board-msg" class="muted small"></div>
+  </section>
+
+  <!-- ======================= tool column ======================= -->
+  <section class="tool-col">
+
+    <div class="panel" id="p-live">
+      <h2>Live teacher test bench</h2>
+      <p class="muted">Set up a position, open the teacher panel, then play the student's answer on the board. Everything here comes from the <code>/live/*</code> API that other apps will call (<a href="/docs#/live%20teacher" target="_blank">API docs</a>).</p>
+      <div class="row">
+        <label>Student rating<input type="number" id="lv-rating" value="1400" min="600" max="2800" step="100"></label>
+        <label>Time control<select id="lv-base"><option value="180">3 min</option><option value="600" selected>10 min</option><option value="1800">30 min</option><option value="5400">90 min</option></select></label>
+        <button class="primary" id="btn-lv-panel">Open teacher panel</button>
+        <button id="btn-lv-prepare" title="Compute and cache this position's panel and hints in the background">Prepare position</button>
+        <label class="toggle" title="Refresh the panel whenever the board changes (a move from the question position is judged as the student's answer)"><input type="checkbox" id="lv-follow" checked> Follow the board</label>
+      </div>
+      <div id="lv-status" class="small muted"></div>
+      <div id="lv-panel"></div>
+      <div id="lv-hints"></div>
+      <div id="lv-answer"></div>
+      <fieldset id="lv-class-box" class="hidden"><legend>Class answers</legend>
+        <p class="small muted">One move per student, separated by spaces or commas (SAN or UCI).</p>
+        <div class="row"><input id="lv-class" placeholder="e.g. Qb6 Qb6 cxd4 Bd7 f6" spellcheck="false"><button id="btn-lv-class">Compare with prediction</button></div>
+        <div id="lv-class-out"></div>
+      </fieldset>
+    </div>
+
+    <div class="panel hidden" id="p-position">
+      <h2>What does a human need to understand here?</h2>
+      <p class="muted">Goals, opportunities, dangers and constraints, prioritised for the student. Stockfish verifies; the human model predicts; the Teacher Engine decides what to teach.</p>
+      <div class="row">
+        <label>Student rating<input type="number" id="pos-rating" value="1600" min="600" max="2800" step="100"></label>
+        <button class="primary" id="btn-position">Analyse position</button>
+      </div>
+      <div id="position-summary"></div>
+      <nav class="subtabs hidden" id="pos-subtabs">
+        <button data-sec="goals" class="active">Goals</button><button data-sec="threats">Threats</button>
+        <button data-sec="traps">Traps</button><button data-sec="resources">Resources</button>
+        <button data-sec="constraints">Constraints</button><button data-sec="plans">Plans</button>
+        <button data-sec="compare">Compare</button><button data-sec="predict">Predict</button>
+      </nav>
+      <div id="position-section"></div>
+    </div>
+
+    <div class="panel hidden" id="p-predict">
+      <h2>Human decision analysis</h2>
+      <p class="muted">Engine A. Move probabilities per rating, compared with objective evaluation.</p>
+      <div class="row">
+        <label>Player rating <output id="o-rating">1600</output><input type="range" id="i-rating" min="600" max="2600" step="100" value="1600"></label>
+        <label>Opponent <output id="o-opp">1600</output><input type="range" id="i-opp" min="600" max="2600" step="100" value="1600"></label>
+        <button class="primary" id="btn-predict">Analyse</button>
+      </div>
+      <div id="predict-out"></div>
+    </div>
+
+    <div class="panel hidden" id="p-features">
+      <h2>Strategic features</h2>
+      <p class="muted">Engine B. Measurable relationships; overlays are drawn from verified board features.</p>
+      <div class="row">
+        <button class="primary" id="btn-features">Extract</button>
+        <select id="feat-overlay">
+          <option value="heat">Overlay: square control</option>
+          <option value="outposts">Overlay: outposts</option>
+          <option value="holes">Overlay: holes</option>
+          <option value="enprise">Overlay: pieces en prise</option>
+          <option value="mobility">Overlay: useful mobility</option>
+          <option value="breaks">Overlay: pawn breaks</option>
+        </select>
+      </div>
+      <div id="features-out"></div>
+    </div>
+
+    <div class="panel hidden" id="p-compare">
+      <h2>Comparative reasoning</h2>
+      <p class="muted">Engine D. Which differences explain the different decision?</p>
+      <fieldset>
+        <legend>Move vs move (current board)</legend>
+        <div class="row"><input id="cmp-m1" placeholder="e.g. e4" size="8"><input id="cmp-m2" placeholder="e.g. Qc2" size="8"><button class="primary" id="btn-cmp-moves">Compare moves</button></div>
+      </fieldset>
+      <fieldset>
+        <legend>Position vs position</legend>
+        <input id="cmp-fen2" placeholder="Second FEN (defaults to last composed position)" spellcheck="false">
+        <div class="row"><select id="cmp-concept"></select><button class="primary" id="btn-cmp-pos">Compare positions</button></div>
+      </fieldset>
+      <div id="compare-out"></div>
+    </div>
+
+    <div class="panel hidden" id="p-compose">
+      <h2>Composition engine</h2>
+      <p class="muted">Engine C. Constrained beam search over mutations, verified by the evaluator.</p>
+      <label>Teaching objective<textarea id="cmp-objective" rows="2">Teach when not to advance a central pawn</textarea></label>
+      <div class="row">
+        <label>Mode<select id="cmp-mode">
+          <option value="minimal_contrast">Minimal contrast</option>
+          <option value="exception">Exception generation</option>
+          <option value="temptation">Temptation generation</option>
+          <option value="concept_isolation">Concept isolation</option>
+          <option value="difficulty_progression">Difficulty progression</option>
+          <option value="plan_preparation">Plan preparation</option>
+        </select></label>
+        <label>Style<select id="cmp-style"><option value="">Balanced</option><option value="sketch">Teaching sketch</option><option value="practical">Practical exercise</option></select></label>
+        <label>Rating<input type="number" id="cmp-rating" value="1800" min="600" max="2800" step="100"></label>
+        <label>Count<input type="number" id="cmp-count" value="4" min="1" max="10"></label>
+        <label>Strategic element<select id="cmp-element">
+          <option value="">Any</option>
+          <option value="king_safety">King safety</option>
+          <option value="material">Material</option>
+          <option value="pawn_structure">Pawn structure</option>
+          <option value="space">Space</option>
+          <option value="activity">Piece activity</option>
+        </select></label>
+      </div>
+      <div class="row checks">
+        <label><input type="checkbox" id="c-seed" checked> Use board as seed</label>
+        <label><input type="checkbox" id="c-material" checked> Preserve material</label>
+        <label><input type="checkbox" id="c-tactics" checked> Reject unrelated tactics</label>
+        <label><input type="checkbox" id="c-human" checked> Human relevance</label>
+      </div>
+      <button class="primary" id="btn-compose">Compose</button>
+      <div id="compose-out"></div>
+    </div>
+
+    <div class="panel hidden" id="p-review">
+      <h2>Teaching opportunities in a game</h2>
+      <p class="muted">Engine E. Finds the few moments worth teaching; keeps original annotations.</p>
+      <textarea id="pgn" rows="7" spellcheck="false"></textarea>
+      <div class="row">
+        <label>Student rating<input type="number" id="rv-rating" value="1400" step="100"></label>
+        <label>Perspective<select id="rv-persp"><option value="both">Both</option><option value="white">White</option><option value="black">Black</option></select></label>
+        <label><input type="checkbox" id="rv-ingest"> Add to library</label>
+        <button class="primary" id="btn-detect">Detect</button>
+        <button id="btn-track">Track goals</button>
+      </div>
+      <div id="review-out"></div>
+    </div>
+
+    <div class="panel hidden" id="p-simulate">
+      <h2>Plan simulation</h2>
+      <p class="muted">Engine F. Branching continuations: human model vs objective resistance.</p>
+      <div class="row">
+        <label>Mode<select id="sim-mode">
+          <option value="maia_vs_stockfish">Human vs engine (punishing a natural move)</option>
+          <option value="stockfish_vs_maia">Engine vs human (practical exploitation)</option>
+          <option value="maia_vs_maia">Human vs human</option>
+          <option value="stockfish_vs_stockfish">Engine vs engine</option>
+          <option value="forced_plan">Forced plan vs engine</option>
+        </select></label>
+        <label>Plies<input type="number" id="sim-plies" value="8" min="2" max="20"></label>
+        <label>Branches<input type="number" id="sim-branches" value="3" min="1" max="5"></label>
+      </div>
+      <label>Forced plan (SAN, side to move only)<input id="sim-plan" placeholder="e.g. Qb6 f6 fxe5"></label>
+      <button class="primary" id="btn-simulate">Simulate</button>
+      <div id="simulate-out"></div>
+    </div>
+
+    <div class="panel hidden" id="p-teach">
+      <h2>Lesson generator</h2>
+      <p class="muted">Present → predict → reveal → contrast → predict → principle → transfer.</p>
+      <label>Objective<textarea id="ls-objective" rows="2">Teach a student to identify when central pawn tension should be maintained rather than released</textarea></label>
+      <div class="row">
+        <label>Student rating<input type="number" id="ls-rating" value="1800" step="100"></label>
+        <label><input type="checkbox" id="ls-seed"> Start from board position</label>
+        <button class="primary" id="btn-lesson">Generate lesson</button>
+      </div>
+      <div id="lesson-out"></div>
+    </div>
+
+    <div class="panel hidden" id="p-library">
+      <h2>Knowledge library</h2>
+      <fieldset><legend>Similar positions</legend>
+        <button class="primary" id="btn-retrieve">Find positions similar to the board</button>
+        <div id="retrieve-out"></div>
+      </fieldset>
+      <fieldset><legend>Ingest games (PGN)</legend>
+        <textarea id="ingest-pgn" rows="4" placeholder="Paste one or more annotated games"></textarea>
+        <button id="btn-ingest">Ingest</button> <span id="ingest-out" class="muted small"></span>
+      </fieldset>
+      <fieldset><legend>Coach review log</legend>
+        <button id="btn-feedback">Refresh</button>
+        <div id="feedback-out"></div>
+      </fieldset>
+    </div>
+  </section>
+</main>
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+<script src="/static/position.js"></script>
+<script src="/static/live.js"></script>
+</body>
+</html>
