@@ -354,7 +354,57 @@ def _clarity(board: chess.Board, first: chess.Move) -> dict:
             cp, _ = live.rt().evaluator.evaluate(bb)
             cp_white = cp if bb.turn else -cp
             point = "and then: " + _lower_first(eval_words(cp_white))
-    return {"line": sans[:cut], "point": point}
+        return {"line": sans[:cut], "point": point}
+    # something is won (a promotion, material): it is clear only once the other side's checks and captures are over
+    line, ended = _until_quiet(board, sans[:cut], me)
+    if ended == "mate":
+        return {"line": line, "point": "and it is mate"}
+    if ended == "checks":
+        point += f", and {NAMES[not me]} runs out of checks"
+    elif ended == "captures" and promo_at is None:
+        bb = board.copy(stack=False)
+        for san in line:
+            bb.push_san(san)
+        gain = _mat(bb, me) - base
+        point = material_words(gain) if gain >= 80 else "and then: the material is level again"
+    return {"line": line, "point": point}
+
+
+def _until_quiet(board: chess.Board, line: list[str], me: chess.Color, limit: int = 20) -> tuple[list[str], str | None]:
+    """Continue `line` while the other side still has forcing moves (checks, captures), so that a promotion or a
+    material win is shown to hold. Returns the longer line and what happened on the way: 'mate', 'checks',
+    'captures' or None (nothing forcing was left)."""
+    b = board.copy(stack=False)
+    for san in line:
+        b.push_san(san)
+    line, ended = list(line), None
+    while len(line) < limit and not b.is_game_over():
+        if b.turn == me and not b.is_check():
+            break                                       # our move, nothing to answer: the point stands
+        evs = live.move_evals(b)
+        m = chess.Move.from_uci(evs[0]["uci"])
+        if b.turn != me:
+            if not (b.gives_check(m) or b.is_capture(m)):
+                # a quiet best move; but a queen's checks are the question every student asks ("can they give
+                # perpetual?"), so show the strongest check and how the checks end
+                checks = [e for e in evs if b.gives_check(chess.Move.from_uci(e["uci"]))] if b.pieces(chess.QUEEN, not me) else []
+                if not checks:
+                    break                               # the other side has nothing forcing left
+                m = chess.Move.from_uci(checks[0]["uci"])
+            forcing_check, forcing_take = b.gives_check(m), b.is_capture(m)
+            ended = "checks" if forcing_check else (ended or "captures")
+        line.append(b.san(m))
+        b.push(m)
+        if b.is_checkmate():
+            return line, "mate"
+        if b.turn == me and not b.is_game_over():       # our answer to the forcing move
+            rep = live.move_evals(b)[0]
+            m = chess.Move.from_uci(rep["uci"])
+            line.append(b.san(m))
+            b.push(m)
+            if b.is_checkmate():
+                return line, "mate"
+    return line, ended
 
 
 def _finished(s: dict, played: str) -> dict:
