@@ -151,8 +151,11 @@ def r_counterplay(b, c):
 
 
 def _weak_count(side):
+    """Isolated, backward and doubled pawns; a passed pawn is a strength first, so it is not counted as isolated."""
     ps = side["pawn_structure"]
-    return len(ps["isolated"]) + len(ps["backward"]) + len(set(ps["doubled"])) / 2
+    passed = set(ps.get("passed", []))
+    return (len([s for s in ps["isolated"] if s not in passed]) + len([s for s in ps["backward"] if s not in passed])
+            + len(set(ps["doubled"])) / 2)
 
 
 def m_create_weak(b, c):
@@ -174,7 +177,7 @@ def m_fix_weak(b, c):
 def r_fix_weak(b, c):
     n = _weak_count(_S(b, c))
     ps = _S(b, c)["pawn_structure"]
-    w = ps["isolated"] + ps["backward"]
+    w = [x for x in ps["isolated"] + ps["backward"] if x not in set(ps.get("passed", []))]
     return min(0.8, 0.3 * n), (f"own weaknesses: {', '.join(w)}" if w else "no pawn weaknesses")
 
 
@@ -337,6 +340,102 @@ def r_simplify(b, c):
     return (0.75 if bal >= 200 else 0.03), f"material balance {bal / 100:+.1f}"
 
 
+# --- passed pawns and the king (pawn structure includes passed pawns; the king is a piece in the endgame) ---
+def _endgame(b):
+    from .strategic_mutations import is_endgame
+    return is_endgame(b)
+
+
+def _passers(b, c) -> list[int]:
+    return [chess.parse_square(s) for s in F.pawn_structure(b, c)["passed"]]
+
+
+def m_push_passer(b, c):
+    ps = _passers(b, c)
+    return max((F._rel_rank(s, c) for s in ps), default=0) + 0.2 * len(ps)
+
+
+def r_push_passer(b, c):
+    ps = _passers(b, c)
+    if not ps:
+        return 0.0, "no passed pawn"
+    far = max(F._rel_rank(s, c) for s in ps)
+    r = 0.45 + (0.3 if _endgame(b) else 0) + 0.05 * max(0, far - 3)
+    return min(0.95, r), f"passed pawn{'s' if len(ps) > 1 else ''} on {', '.join(chess.square_name(s) for s in ps)}"
+
+
+def m_stop_passer(b, c):
+    ps = _passers(b, not c)
+    if not ps:
+        return 0.0
+    front = max(ps, key=lambda s: F._rel_rank(s, not c))
+    step = 8 if not c == chess.WHITE else -8
+    stop = front + step
+    blockaded = 0 <= stop < 64 and b.color_at(stop) == c
+    return -F._rel_rank(front, not c) + (2 if blockaded else 0)
+
+
+def r_stop_passer(b, c):
+    ps = _passers(b, not c)
+    if not ps:
+        return 0.0, "the opponent has no passed pawn"
+    far = max(F._rel_rank(s, not c) for s in ps)
+    r = 0.4 + (0.25 if _endgame(b) else 0) + 0.06 * max(0, far - 3)
+    return min(0.95, r), f"opponent's passed pawn{'s' if len(ps) > 1 else ''} on {', '.join(chess.square_name(s) for s in ps)}"
+
+
+def _king_target(b, c) -> int:
+    """Where the king belongs in the endgame: the most advanced passed pawn (either side's), else the centre."""
+    ps = _passers(b, c) + _passers(b, not c)
+    if ps:
+        return max(ps, key=lambda s: F._rel_rank(s, c if s in _passers(b, c) else not c))
+    return chess.E4 if c == chess.WHITE else chess.E5
+
+
+def m_king_activity(b, c):
+    k = b.king(c)
+    return -chess.square_distance(k, _king_target(b, c)) if k is not None else 0
+
+
+def r_king_activity(b, c):
+    if not _endgame(b):
+        return 0.0, "not an endgame"
+    d = -m_king_activity(b, c)
+    return (0.6 if d >= 3 else 0.4 if d == 2 else 0.2), f"king {d} squares from {chess.square_name(_king_target(b, c))}"
+
+
+# goals that make no sense in this phase or with this material are not considered at all
+_MIDDLEGAME_ONLY = {"expose_king", "secure_king", "complete_development", "open_centre", "occupy_centre", "gain_space"}
+
+
+def applicable(goal, b: chess.Board, c: bool) -> bool:
+    has = lambda col, *types: any(b.pieces(t, col) for t in types)  # noqa: E731
+    minors_rooks = (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN)
+    eg = _endgame(b)
+    gid = goal.id
+    if eg and gid in _MIDDLEGAME_ONLY:
+        return False
+    if gid == "activate_king":
+        return eg
+    if gid in ("control_open_file", "penetrate"):
+        return has(c, chess.ROOK, chess.QUEEN)
+    if gid == "establish_outpost":
+        return has(c, chess.KNIGHT, chess.BISHOP)
+    if gid == "trade_bad_bishop":
+        return has(c, chess.BISHOP)
+    if gid == "eliminate_strong_piece":
+        return has(c, *minors_rooks) and has(not c, chess.KNIGHT, chess.BISHOP)
+    if gid in ("simplify", "activate_piece", "reduce_mobility", "concentrate", "create_threats"):
+        return has(c, *minors_rooks)
+    if gid == "create_passed_pawn":
+        return not _passers(b, c) and bool(b.pieces(chess.PAWN, c))
+    if gid == "push_passed_pawn":
+        return bool(_passers(b, c))
+    if gid == "stop_passed_pawn":
+        return bool(_passers(b, not c))
+    return True
+
+
 ONTOLOGY: list[Goal] = [
     Goal("activate_piece", "Piece improvement", "Activate a restricted piece", "restricted pieces (−)",
          "Reroute or free the passive piece", ["a route to a better square exists", "the opponent cannot exploit the time spent"],
@@ -362,6 +461,15 @@ ONTOLOGY: list[Goal] = [
     Goal("create_passed_pawn", "Pawn structure", "Create a passed pawn", "own passed pawns",
          "Advance the pawn majority", ["the majority is mobile", "our king or pieces can support it"],
          "push the passed pawn and tie the opponent down", 0.9, m_passed, r_passed),
+    Goal("push_passed_pawn", "Pawn structure", "Push our passed pawn towards promotion", "how far our passed pawn has got",
+         "Advance the passed pawn, escorted by the king or pieces", ["the path in front of the pawn can be cleared or supported"],
+         "the pawn promotes or ties the opponent down", 0.9, m_push_passer, r_push_passer),
+    Goal("stop_passed_pawn", "Pawn structure", "Stop the opponent's passed pawn", "the opponent's passed pawn held back (−)",
+         "Blockade the square in front of it, or bring the king into its square", ["the blockader cannot be driven away"],
+         "the passed pawn becomes a weakness instead of a threat", 0.9, m_stop_passer, r_stop_passer, defensive=True),
+    Goal("activate_king", "Piece improvement", "Activate our king", "king distance to the passed pawns or the centre (−)",
+         "Bring the king towards the passed pawns, or to the centre when there are none", ["the king is not exposed to checks that cost material"],
+         "the king supports its pawns and attacks the opponent's", 0.8, m_king_activity, r_king_activity),
     Goal("occupy_centre", "Central control", "Occupy the centre", "central occupation",
          "Place pawns (or pieces) on the central squares", ["the central pawns can be supported"],
          "space and free development behind the centre", 0.7, m_occupy_centre, r_occupy_centre),
@@ -599,6 +707,8 @@ def detect_goals(fen: str, sides: list[str] | None = None, top_n: int = 4, searc
         color = side == "white"
         rows = []
         for g in ONTOLOGY:
+            if not applicable(g, board, color):
+                continue
             rel, ev = g.relevance(board, color)
             rows.append((rel, ev, g))
         rows.sort(key=lambda t: -t[0])
@@ -617,7 +727,8 @@ def detect_goals(fen: str, sides: list[str] | None = None, top_n: int = 4, searc
                                        for r, e, g in quick[opp][:2]]
         # the opponent's leading *own* goal (the list may already hold their prophylaxis goal, added for them
         # in an earlier pass of this loop; preventing a prevention is not a goal)
-        own = [x for x in opp_list if not str(x["id"]).startswith("prevent:")]
+        # (preventing a defensive goal - "stop them stopping our pawn" - is our own goal again, not prophylaxis)
+        own = [x for x in opp_list if not str(x["id"]).startswith("prevent:") and not x.get("defensive")]
         if not own:
             continue
         top_opp = max(own, key=lambda x: x["G"])
@@ -807,7 +918,7 @@ def track_game(pgn_text: str, step: int = 2, max_plies: int = 160) -> dict:
             row = {"ply": ply, "move_number": board.fullmove_number, "fen": board.fen()}
             for side in ("white", "black"):
                 c = side == "white"
-                ranked = sorted(((g.relevance(board, c)[0] + 0.3 * g.durability, g) for g in ONTOLOGY),
+                ranked = sorted(((g.relevance(board, c)[0] + 0.3 * g.durability, g) for g in ONTOLOGY if applicable(g, board, c)),
                                 key=lambda t: -t[0])
                 top = ranked[0][1]
                 row[side] = {"goal": top.id, "name": top.name, "relevance": round(ranked[0][0], 3),

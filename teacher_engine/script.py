@@ -65,6 +65,7 @@ def goal_sentence(name: str, side: str) -> str:
     if g.startswith("prevent the opponent from: "):
         inner = g[len("prevent the opponent from: "):]
         inner = inner.replace("white's", "White's").replace("black's", "Black's")
+        inner = inner.replace("our own", "its own").replace("our ", "its ").replace("the opponent's", f"{side}'s")
         return f"{side} wants to stop {opp} from trying to {inner}."
     g = (g.replace("the opponent's", f"{opp}'s").replace("opponent's", f"{opp}'s").replace("the opponent", opp)
           .replace("our own", "its own").replace(" our ", " its "))
@@ -230,8 +231,16 @@ def build(fen: str, rating: int, report: dict, likely: list[dict], tempting: dic
             t += f" {_answers(fen, tempting['move'], line, opp)}."
         out.append({"title": "Watch out for", "text": t})
 
-    # 5. the hidden idea
-    if p_best < 0.15:
+    # 5. the hidden idea - only when there is one: with the tablebase showing several moves with the best result,
+    # there is no single strongest move to find
+    tbm = ((report["evaluation"].get("tablebase") or {}).get("best_moves") or [])
+    same = [m["san"] for m in tbm if tbm and m["wdl"] == tbm[0]["wdl"]]
+    if len(same) >= 3:
+        res = {2: f"{me} wins", 1: f"{me} wins", 0: "it is a draw", -1: f"{opp} wins", -2: f"{opp} wins"}[tbm[0]["wdl"]]
+        out.append({"title": "No single best move",
+                    "text": f"{', '.join(same[:4]) + ' and other moves' if len(same) > 4 else _join(same)} all keep the same result "
+                            f"({res}). Here the lesson is the idea, not one move."})
+    elif p_best < 0.15:
         el, st = effect
         t = f"The strongest move is {best_san}, and at this level {finds(p_best)}."
         best_meets = next((m for m in (meets or []) if m["move"] == best_san), None)
@@ -269,7 +278,7 @@ def build(fen: str, rating: int, report: dict, likely: list[dict], tempting: dic
         elif a == "Teach practical decision-making":
             tips.append("This is a hard position to play. Teach a checking routine: what does the opponent threaten, "
                         "what are my candidate moves, what is the best reply to each?")
-        elif a == "Teach discovery of hidden resources":
+        elif a == "Teach discovery of hidden resources" and len(same) < 3:   # not when many moves are equally good
             res = (report.get("tactics") or {}).get("resources") or []
             target = res[0]["move"] if res else best_san
             tips.append(f"Ask: is there a strong move nobody has considered yet? Use the hints to guide them towards {target}.")

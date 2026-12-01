@@ -28,6 +28,9 @@ def _sentence(c: dict) -> str:
 
 def tagged_difference(seed: chess.Board, comp: chess.Board) -> list[tuple[str, str]]:
     """(element, statement) pairs for the strategic facts that differ (seed → composed)."""
+    from .strategic_mutations import is_endgame
+    # in an endgame the king is a fighting piece: its "shield" and the holes around it are not the point
+    endgame = is_endgame(seed) and is_endgame(comp)
     f1, f2 = F.extract(seed), F.extract(comp)
     d = F.delta(f1, f2)
     out: list[tuple[str, str]] = []
@@ -49,7 +52,8 @@ def tagged_difference(seed: chess.Board, comp: chess.Board) -> list[tuple[str, s
         out += [(PS, f"{who} loses the half-open {x}-file")
                 for x in sorted(half_open_files(seed, color) - half_open_files(comp, color)) if x not in opened]
         new_holes = sorted(camp_holes(comp, color) - camp_holes(seed, color))
-        near = [h for h in new_holes if king is not None and chess.square_distance(chess.parse_square(h), king) <= 2]
+        near = [h for h in new_holes if not endgame and king is not None
+                and chess.square_distance(chess.parse_square(h), king) <= 2]
         far = [h for h in new_holes if h not in near]
         if near:
             out.append((KS, f"the squares around {who}'s king weaken (holes on {', '.join(near)})"))
@@ -89,12 +93,29 @@ def tagged_difference(seed: chess.Board, comp: chess.Board) -> list[tuple[str, s
     material_changed = chess.popcount(seed.occupied) != chess.popcount(comp.occupied)
     for c in d["scalar_changes"]:
         k = c["key"]
+        if ("king_shield" in k or "king_zone_attacked" in k) and endgame:
+            continue
         if "king_shield" in k:
             out.append((KS, _sentence(c)))
         elif "king_zone_attacked" in k and abs(c["delta"]) >= 2:
             out.append((KS, _sentence(c)))
         elif "bad_bishops" in k or ("undeveloped" in k and not material_changed):
             out.append((ACT, _sentence(c)))
+
+    # ---- endgame: where the kings stand relative to the passed pawns
+    if endgame:
+        for color in (chess.WHITE, chess.BLACK):
+            k1, k2 = seed.king(color), comp.king(color)
+            if k1 == k2 or k1 is None or k2 is None:
+                continue
+            passers = [chess.parse_square(x) for side in ("white", "black")
+                       for x in f2["sides"][side]["pawn_structure"]["passed"]]
+            if passers:
+                d1 = min(chess.square_distance(k1, q) for q in passers)
+                d2 = min(chess.square_distance(k2, q) for q in passers)
+                if d1 != d2:
+                    out.append((ACT, f"{NAME[color]}'s king is {'closer to' if d2 < d1 else 'further from'} the passed pawn "
+                                     f"({d2} squares instead of {d1})"))
 
     # ---- activity: a single piece moved
     moved_from = [sq for sq in chess.SQUARES if seed.piece_at(sq) and seed.piece_at(sq) != comp.piece_at(sq)]

@@ -206,6 +206,13 @@
         <p class="small muted">${esc(w.advice)}</p>
       </div>
       ${humanCard()}
+      <div class="live-card compose-card">
+        <h3>Compose from this position</h3>
+        <p class="small muted">The ideas here (the best move and what players at ${L.rating} want to play), each in a position
+          where it works and one where it fails, one detail different. Use a pair as the next question. Takes 10–30 s.</p>
+        <button id="lv-compose">Compose by ideas</button>
+        <div id="lv-compose-out">${L.composeFen === L.fen && L.composeHtml ? L.composeHtml : ""}</div>
+      </div>
       <details class="live-details"><summary>Details for the teacher (evaluation, likely moves, elements)</summary>
       <div class="live-grid">
         <div class="live-card">
@@ -268,6 +275,16 @@
       $("#lv-answer").innerHTML = `<div class="live-card"><p class="muted"><span class="spinner"></span>Finding the defences…</p></div>`;
       showDefences(L.fen, L.ev.best_uci, L.rating, $("#lv-answer")).catch((e) => { $("#lv-answer").innerHTML = `<div class="flag">${esc(e.message)}</div>`; });
     }));
+    $("#lv-compose").onclick = () => busy($("#lv-compose"), $("#lv-compose-out"), async () => {
+      const fen = L.fen;
+      $("#lv-compose-out").innerHTML = `<p class="muted small"><span class="spinner"></span>Finding the ideas and testing them (10–30 s)…</p>`;
+      const r = await api("/compose/ideas", { fen, rating: L.rating });
+      if (fen !== L.fen) return;
+      L.composeFen = fen;
+      L.composeHtml = r.ideas.length ? r.ideas.map((c) => `<div class="idea-card">${ideaCard(c, fen)}</div>`).join("")
+        : `<p class="muted small">No idea here has a clear “works / fails” pair.</p>`;
+      $("#lv-compose-out").innerHTML = L.composeHtml;
+    });
     linkMoves($("#lv-panel"), [L.fen]).catch(() => {});
     document.querySelectorAll("#lv-panel [data-line]").forEach((a) =>
       a.addEventListener("click", () => playLine(+a.dataset.line).catch((e) => toast(e.message))));
