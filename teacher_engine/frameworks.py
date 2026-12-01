@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import chess
 
+from . import zugzwang as ZZ
 from . import features as F
 from .core import move_evals
 from .evaluator import expected_score
@@ -39,6 +40,8 @@ FRAMEWORKS = {
     "plan": {"name": "Plan", "purpose": "Goal, then what stops it, then the first step that prepares it."},
     "calculate": {"name": "Where does it end?", "purpose": "Calculate until the position is quiet, then judge it."},
     "endgame": {"name": "King and passers", "purpose": "In the endgame: activate the king, and count the passed pawns."},
+    "tempo": {"name": "Who wants to move?", "purpose": "In the endgame, imagine it were the other side's move: sometimes "
+              "having to move is a burden (zugzwang), and sometimes one tempo decides."},
 }
 
 
@@ -297,13 +300,16 @@ def endgame(board: chess.Board, best_uci: str) -> dict | None:
 
 # ---------------------------------------------------------------------------- choosing and ordering
 def build(board: chess.Board, rating: int, report: dict, *, threat: dict | None, meets: list[dict] | None,
-          comparison: str | None, likely: list[dict], tempting: dict | None, best_uci: str, goal_sentence) -> dict:
+          comparison: str | None, likely: list[dict], tempting: dict | None, best_uci: str, goal_sentence,
+          tempo: dict | None = None) -> dict:
     opps = (report.get("tactics") or {}).get("opportunities") or []
     from .strategic_mutations import is_endgame
     if threat:
         order, why = ["their_idea", "candidates", "safety", "plan"], "There is a threat: the opponent's idea comes first."
     elif opps:
         order, why = ["forcing", "safety", "calculate", "plan"], "There is a forcing idea: checks, captures and threats first."
+    elif tempo:
+        order, why = ["tempo", "endgame", "plan", "candidates"], "Endgame where the move itself decides: who wants to move comes first."
     elif is_endgame(board):
         order, why = ["endgame", "plan", "candidates", "safety"], "Endgame: king activity and passed pawns first."
     else:
@@ -336,7 +342,10 @@ def build(board: chess.Board, rating: int, report: dict, *, threat: dict | None,
         "plan": lambda: plan(board, report, goal_sentence),
         "calculate": lambda: where_it_ends(board),
         "endgame": lambda: endgame(board, best_uci),
+        "tempo": lambda: ({"key": "tempo", **FRAMEWORKS["tempo"], "questions": ZZ.questions(tempo)} if tempo else None),
     }
+    if tempo and "tempo" not in order:
+        order.insert(min(2, len(order)), "tempo")
     out = []
     for key in order:
         try:

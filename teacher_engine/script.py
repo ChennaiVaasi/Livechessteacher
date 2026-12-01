@@ -107,7 +107,8 @@ def _join(xs: list[str]) -> str:
 
 def build(fen: str, rating: int, report: dict, likely: list[dict], tempting: dict | None,
           effect: tuple[str | None, str | None], best_san: str, p_best: float,
-          threat: dict | None = None, meets: list[dict] | None = None, comparison: str | None = None) -> list[dict]:
+          threat: dict | None = None, meets: list[dict] | None = None, comparison: str | None = None,
+          tempo: dict | None = None) -> list[dict]:
     board = chess.Board(fen)
     me = "White" if board.turn else "Black"
     side_key = "white" if board.turn else "black"
@@ -163,7 +164,11 @@ def build(fen: str, rating: int, report: dict, likely: list[dict], tempting: dic
                 t += f" None of the natural moves ({_join(bad)}) stops it."
         out.append({"title": "First, the threat", "text": t,
                     "action": {"label": f"Show it with {opp} to move", "fen": th["pass_fen"]}})
-    else:
+    if tempo:                                        # zugzwang / one tempo decides: the move itself is the subject
+        from .zugzwang import sentence
+        out.append({"title": "Who wants to move?", "text": sentence(tempo),
+                    "action": {"label": f"Show it with {tempo['opp']} to move", "fen": tempo["pass_fen"]}})
+    if not th:
         opps = (report.get("tactics") or {}).get("opportunities") or []
         if opps:
             o = opps[0]

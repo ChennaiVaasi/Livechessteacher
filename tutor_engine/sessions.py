@@ -86,6 +86,8 @@ def opening_question(frameworks: list[dict]) -> str | None:
     by = {fw["key"]: fw for fw in frameworks}
     if "changed" in by:
         return by["changed"]["questions"][0]["ask"]
+    if "tempo" in by:                                   # zugzwang / one tempo decides: the move itself is the question
+        return by["tempo"]["questions"][0]["ask"]
     urg = by.get("urgency")
     if urg and urg.get("urgent"):
         return urg["questions"][0]["ask"]

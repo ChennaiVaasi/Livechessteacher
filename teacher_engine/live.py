@@ -278,15 +278,20 @@ def _panel_full(fen: str, rating: int) -> dict:
                   "probability": c["probability"]} for c in cands]
     other = next((c for c in a["candidates"] if c["uci"] != best_uci and c["probability"] >= 0.08), None)
     comparison = FO.compare(board, best_uci, other["uci"], th, probs, rating) if other else None
+    from . import zugzwang as ZZ
+    try:
+        tempo = None if th else ZZ.analyse(board)   # who wants to move? (zugzwang, one tempo, losing a move)
+    except Exception:  # noqa: BLE001
+        tempo = None
     teacher_script = S.build(fen, rating, r, likely, tempting, effect_of(fen, best_uci), evs[0]["san"], p_best,
-                             threat=th, meets=meets, comparison=comparison)
+                             threat=th, meets=meets, comparison=comparison, tempo=tempo)
     from . import frameworks as FW
     try:
         questions = FW.build(board, rating, r, threat=th, meets=meets, comparison=comparison, likely=likely,
-                             tempting=tempting, best_uci=best_uci, goal_sentence=S.goal_sentence)
+                             tempting=tempting, best_uci=best_uci, goal_sentence=S.goal_sentence, tempo=tempo)
     except Exception as e:  # noqa: BLE001
         questions = {"frameworks": [], "error": str(e)}
-    return {"script": teacher_script, "questions": questions,
+    return {"script": teacher_script, "questions": questions, "tempo": tempo,
             "evaluation": {"display_white": ev["display_white"], "best_move": ev["best_move"], "best_uci": ev["best_uci"],
                            "pv": ev["pv"][:6], "depth": "full", "equally_good": near, "teacher_only": True},
             "level": r["level"], "what_to_teach": r["teaching_decisions"], "values": r["values"],
