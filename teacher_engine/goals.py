@@ -615,7 +615,12 @@ def detect_goals(fen: str, sides: list[str] | None = None, top_n: int = 4, searc
         opp = "black" if side == "white" else "white"
         opp_list = result.get(opp) or [score_goal(g, board, opp == "white", r, e, search=False)
                                        for r, e, g in quick[opp][:2]]
-        top_opp = max(opp_list, key=lambda x: x["G"])
+        # the opponent's leading *own* goal (the list may already hold their prophylaxis goal, added for them
+        # in an earlier pass of this loop; preventing a prevention is not a goal)
+        own = [x for x in opp_list if not str(x["id"]).startswith("prevent:")]
+        if not own:
+            continue
+        top_opp = max(own, key=lambda x: x["G"])
         pg = _prophylaxis_goal(top_opp)
         u_rel = min(0.7, top_opp["R"] * 0.55 + (0.15 if (top_opp.get("F") or 0) > 0.7 else 0))
         sg = score_goal(pg, board, side == "white", u_rel, f"opponent's leading goal: {top_opp['name']}",

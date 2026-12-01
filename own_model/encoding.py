@@ -17,9 +17,15 @@ HISTORY = 4
 N_MOVES = 64 * 64 + 8 * 3 * 3          # 4168
 # clock fields are seconds, -1 = unknown. "spent" (time used on this move) is a training target, not an input.
 META_FIELDS = ["elo_self", "elo_oppo", "castling", "ep_file", "rule50", "clock", "result", "move", "ply",
-               "clock_oppo", "base", "inc", "opp_spent", "spent"]
+               "clock_oppo", "base", "inc", "opp_spent", "spent", "pool"]
 META = len(META_FIELDS)
 M = {k: i for i, k in enumerate(META_FIELDS)}
+# rating pool: which scale elo_self / elo_oppo are on. A Lichess 2600 (online, mostly blitz) is a different
+# player from a FIDE 2600 (over-the-board grandmaster). Older shards have no "pool" column: train.py adds it
+# from the shard's source tag (POOL_OF_SOURCE).
+POOL_UNKNOWN, POOL_LICHESS, POOL_FIDE = 0, 1, 2
+POOLS = {"unknown": POOL_UNKNOWN, "lichess": POOL_LICHESS, "fide": POOL_FIDE}
+POOL_OF_SOURCE = {"lichess": POOL_LICHESS, "gm": POOL_FIDE, "online": POOL_FIDE, "broadcast": POOL_FIDE}
 UNDER = {chess.KNIGHT: 0, chess.BISHOP: 1, chess.ROOK: 2}
 UNDER_INV = {v: k for k, v in UNDER.items()}
 
@@ -84,7 +90,7 @@ def _sec(x) -> int:
 def encode(board: chess.Board, history: list[chess.Board], elo_self: int, elo_oppo: int,
            clock: float | None = None, result: int = 0, move: chess.Move | None = None, ply: int = 0,
            clock_oppo: float | None = None, base: float | None = None, inc: float | None = None,
-           opp_spent: float | None = None, spent: float | None = None):
+           opp_spent: float | None = None, spent: float | None = None, pool: int = POOL_UNKNOWN):
     """(boards [H][64], meta [META]) for the position `board` (history = earlier boards, oldest first).
     Times in seconds: clock / clock_oppo = remaining before this move, base + inc = time control,
     opp_spent = time the opponent used on their last move, spent = time used on this move (target)."""
@@ -107,4 +113,5 @@ def encode(board: chess.Board, history: list[chess.Board], elo_self: int, elo_op
     meta[M["result"]] = result
     meta[M["move"]] = move_index(move, persp) if move is not None else -1
     meta[M["ply"]] = min(ply, 30000)
+    meta[M["pool"]] = int(pool)
     return boards, meta

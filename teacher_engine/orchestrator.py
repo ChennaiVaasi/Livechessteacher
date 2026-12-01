@@ -48,7 +48,14 @@ def position_report(fen: str, rating: int = 1600) -> dict:
                  if tac["traps"]["traps"] else "No high-probability natural mistake."),
         "comparative": "Use Compose → minimal contrast to show where the same idea fails.",
     }
-    return {"fen": fen, "to_move": side, "rating": rating, "level": lvl,
+    acc = set(prac.get("acceptable_moves") or [])
+    cmp_name = a["human"].get("compare_model")
+    models = {"primary": a["human"]["model"], "compare": cmp_name,
+              "rows": [{"move": c["san"], "primary": c["probability"], "compare": c.get("probability_compare"),
+                        "loss": round(c["loss"], 3), "tag": c["tag"]} for c in a["candidates"][:8]],
+              "p_find_acceptable_compare": (round(sum(c.get("probability_compare") or 0 for c in a["candidates"]
+                                                      if c["san"] in acc), 4) if cmp_name else None)}
+    return {"fen": fen, "to_move": side, "rating": rating, "level": lvl, "models": models,
             "teaching_decisions": decisions[: lvl["max_points"]], "all_decisions": decisions,
             "values": values, "goals": goals, "tactics": tac, "obstacles": obstacles, "practical": prac,
             "evaluation": a["evaluation"],

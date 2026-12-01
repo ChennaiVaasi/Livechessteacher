@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Self Tutor</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/tutor.css">
+</head>
+<body class="tutor">
+<header class="t-top">
+  <div class="brand"><span class="logo">♞</span><div><strong>Self Tutor</strong><small>CircleChess · practise a position on your own</small></div></div>
+  <div class="t-top-right">
+    <label class="t-rating">Your name <input type="text" id="t-student" placeholder="for your progress" style="width:130px"></label>
+    <label class="t-rating">Your FIDE rating <input type="number" id="t-rating" value="1400" min="600" max="2800" step="100"></label>
+    <a class="t-link" id="t-teacher-link" href="/" target="chesslab" title="The same position in the teacher's view">Teacher view ↗</a>
+  </div>
+</header>
+
+<main class="t-layout">
+    <details class="t-courses" id="t-courses" open>
+      <summary>Choose a course</summary>
+      <div class="row">
+        <select id="t-course"><option value="">Loading courses…</option></select>
+        <select id="t-module"></select>
+      </div>
+      <div class="row"><button class="primary" id="t-course-go">Practise this module</button>
+        <span class="small muted" id="t-course-progress"></span></div>
+    </details>
+  <section class="t-board-col">
+    <div class="t-status" id="t-status">White to move</div>
+    <div class="board-wrap"><div id="board" class="board"></div></div>
+    <div class="t-board-bar">
+      <button id="t-flip" title="Flip the board">⇅ Flip</button>
+      <button id="t-back-q" class="hidden">↩ Back to the position</button>
+      <span class="t-timer" id="t-timer"></span>
+    </div>
+    <details class="t-setup" id="t-setup">
+      <summary>Set up a position</summary>
+      <textarea id="t-input" rows="3" spellcheck="false" placeholder="Paste a FEN or a PGN"></textarea>
+      <div class="row"><button class="primary" id="t-load">Practise this position</button>
+        <button id="t-walk-game">Walk me through this game</button>
+        <label class="small">My side <select id="t-walk-side"><option value="both">Both</option><option value="white">White</option><option value="black">Black</option></select></label></div>
+      <p class="small muted">A FEN is practised as it is; a PGN is practised at its last position, or walked through from the start.</p>
+    </details>
+  </section>
+
+  <section class="t-chat-col">
+    <div class="t-chat" id="t-chat" aria-live="polite"></div>
+    <div class="t-next" id="t-next"></div>
+    <div class="t-actions" id="t-actions">
+      <button id="t-tour">Walk me through this position</button>
+      <button id="t-help">I'm stuck: give me a nudge</button>
+      <button id="t-heat">Show me where to look</button>
+      <button id="t-solution">Show me the answer</button>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/static/common.js"></script>
+<script src="/static/tutor.js"></script>
+</body>
+</html>

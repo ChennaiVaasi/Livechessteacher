@@ -20,6 +20,15 @@ from teacher_engine.teach import (compare_moves, compare_positions, detect, expl
                                   storyboard)
 
 app = FastAPI(title="CircleChess Teacher Engine", version="1.0-mvp")
+
+
+@app.middleware("http")
+async def no_stale_front_end(request: Request, call_next):
+    """The test bench changes often: make the browser revalidate the page and its scripts every time."""
+    resp = await call_next(request)
+    if request.url.path in ("/", "/tutor") or request.url.path.startswith("/static"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 
@@ -371,11 +380,72 @@ def position_ep(body: GoalsIn):
     return position_report(body.fen, body.rating)
 
 
+# ============================================================================ board: PGN games and the saved list
+class PgnIn(BaseModel):
+    pgn: str
+
+
+@app.post("/pgn/parse")
+def pgn_parse(body: PgnIn):
+    """First game of a PGN: its headers and every position, for stepping through the game on the board."""
+    import io
+    import chess.pgn
+    game = chess.pgn.read_game(io.StringIO(body.pgn))
+    if game is None or (not game.errors and not list(game.mainline_moves()) and "FEN" not in game.headers):
+        raise HTTPException(400, "no game found in the PGN")
+    if game.errors:
+        raise HTTPException(400, f"could not read the PGN: {game.errors[0]}")
+    board = game.board()
+    moves = []
+    for node in game.mainline():
+        san = board.san(node.move)
+        board.push(node.move)
+        moves.append({"san": san, "uci": node.move.uci(), "fen": board.fen()})
+    h = game.headers
+    label = " – ".join(x for x in (h.get("White"), h.get("Black")) if x and x != "?") or "Game"
+    if h.get("Result") and h["Result"] != "*":
+        label += f" {h['Result']}"
+    return {"label": label, "headers": dict(h), "start_fen": game.board().fen(), "moves": moves}
+
+
+class SavedIn(BaseModel):
+    kind: str = Field(pattern="^(fen|pgn)$")
+    text: str
+    label: str = ""
+
+
+@app.get("/saved")
+def saved_list():
+    from teacher_engine import db
+    return db.q("SELECT id, kind, text, label, created FROM saved ORDER BY created DESC LIMIT 200")
+
+
+@app.post("/saved")
+def saved_add(body: SavedIn):
+    """Keep a pasted FEN or PGN (the same text is stored once; saving it again moves it to the top)."""
+    import time
+    from teacher_engine import db
+    text = body.text.strip()
+    db.run("INSERT INTO saved (kind, text, label, created) VALUES (?, ?, ?, ?) "
+           "ON CONFLICT(text) DO UPDATE SET created = excluded.created, label = excluded.label",
+           (body.kind, text, body.label.strip() or text[:40], time.time()))
+    return db.one("SELECT id, kind, text, label, created FROM saved WHERE text = ?", (text,))
+
+
+@app.delete("/saved/{saved_id}")
+def saved_delete(saved_id: int):
+    from teacher_engine import db
+    db.run("DELETE FROM saved WHERE id = ?", (saved_id,))
+    return {"deleted": saved_id}
+
+
 # ============================================================================ Live teacher API (for other apps)
 class LivePos(BaseModel):
     fen: str
     rating: int = 1400
     base: int = 600                      # time control base in seconds (used by the think-time model)
+    prev_fen: str | None = None          # optional: the position before the opponent's last move ...
+    last_move: str | None = None         # ... and that move (UCI), for the "What changed?" question
 
 
 class LiveHint(LivePos):
@@ -397,6 +467,82 @@ class LivePrepare(BaseModel):
     rating: int = 1400
 
 
+class LiveContrast(BaseModel):
+    fen: str
+    move: str
+    rating: int = 1400
+
+
+@app.post("/live/contrast", tags=["live teacher"])
+def live_contrast(body: LiveContrast):
+    """The same position with one of the opponent's units placed differently, so that `move` changes value
+    (e.g. dxc5 is fine here, but not with Black's knight on d7, which recaptures)."""
+    from teacher_engine.idea_compose import compose_ideas
+    try:
+        r = compose_ideas(body.fen, body.rating, only_move=body.move)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    idea = r["ideas"][0] if r["ideas"] else {"contrasts": [], "abstain_reason": "no idea found"}
+    return {**idea, "human_model": r["human_model"]}
+
+
+class ComposeIdeasIn(BaseModel):
+    fen: str
+    rating: int = 1400
+    max_ideas: int = 4
+    per_idea: int = 2
+
+
+@app.post("/compose/ideas", tags=["compose"])
+def compose_by_ideas(body: ComposeIdeasIn):
+    """Compose by ideas: the ideas in the position (engine's best move + what players at the rating want to play),
+    each shown where it works and where it fails, one natural move different. Verified by the engine, ranked by
+    the human model (pairs players cannot tell apart by feel come first)."""
+    from teacher_engine.idea_compose import compose_ideas
+    try:
+        return compose_ideas(body.fen, body.rating, min(body.max_ideas, 6), min(body.per_idea, 3))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/live/human", tags=["live teacher"])
+def live_human(body: LivePos):
+    """How players of different strength play this position (CircleChess human model): the likely moves at three
+    ratings, each judged in words, think times, and the chance of a mistake at the student's rating."""
+    from teacher_engine import live
+    try:
+        return live.human_panel(body.fen, body.rating, body.base)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class LiveCalc(BaseModel):
+    fen: str
+    moves: list[str]
+    rating: int = 1400
+
+
+@app.post("/live/calculate", tags=["live teacher"])
+def live_calculate(body: LiveCalc):
+    """Position A -> B: check a calculated line move by move, and judge the position it ends in."""
+    from teacher_engine import live
+    try:
+        return live.calculate(body.fen, body.moves, body.rating)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# ============================================================================ the tutor engine (API v1) and its page
+from tutor_engine.api import router as tutor_router  # noqa: E402
+
+app.include_router(tutor_router)
+
+
+@app.get("/tutor")
+def tutor_page():
+    return FileResponse(os.path.join(STATIC, "tutor.html"))
+
+
 @app.on_event("startup")
 def _start_jobs():
     from teacher_engine import db, live  # noqa: F401  (live registers its job handler)
@@ -415,7 +561,7 @@ def live_panel(body: LivePos):
 def live_panel_full(body: LivePos):
     """Teacher panel, full part: what to teach at this level, goals, practical value (cached after the first call)."""
     from teacher_engine import live
-    return live.panel_full(body.fen, body.rating)
+    return live.panel_full(body.fen, body.rating, body.prev_fen, body.last_move)
 
 
 @app.post("/live/hint", tags=["live teacher"])

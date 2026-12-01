@@ -1,0 +1,14 @@
+[
+  {
+    "name": "Elite classical, quiet move (user flag)",
+    "fen": "r4rk1/2pq2pp/p7/Pp1p1b2/1Q1P4/7P/2P1BPP1/R3R1K1 w - - 1 20",
+    "played": "Bf3",
+    "elo": 2759, "elo_oppo": 2780, "base": 5400, "inc": 30, "pool": "fide"
+  },
+  {
+    "name": "1400 queen blunder Qxf4 should be rare (chess-lab flag)",
+    "fen": "4r3/kp3rp1/p4q2/2p4p/N1PbnB2/PQ3PPP/KP6/2RR4 b - - 0 41",
+    "played": "Qxf4",
+    "elo": 1400, "elo_oppo": 1400, "base": 600, "inc": 0, "pool": "lichess"
+  }
+]

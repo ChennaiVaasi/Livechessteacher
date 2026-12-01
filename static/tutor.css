@@ -1,0 +1,55 @@
+/* Self Tutor: a calm, student-facing layout. Uses the theme tokens from style.css. */
+body.tutor { min-height: 100vh; }
+.t-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.t-top .brand { display: flex; align-items: center; gap: 10px; }
+.t-top .brand small { display: block; color: var(--muted); font-size: 12px; }
+.t-top .logo { font-size: 26px; }
+.t-top-right { display: flex; align-items: center; gap: 14px; }
+.t-rating { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.t-rating input { width: 80px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.t-link { color: var(--accent); text-decoration: none; font-size: 13px; }
+
+.t-layout { display: grid; grid-template-columns: minmax(280px, 560px) minmax(300px, 1fr); gap: 24px;
+  max-width: 1200px; margin: 0 auto; padding: 20px; }
+@media (max-width: 860px) { .t-layout { grid-template-columns: 1fr; padding: 12px 16px; } }
+
+.t-status { font-weight: 600; font-size: 16px; margin-bottom: 8px; }
+.t-board-col .board-wrap { width: 100%; }
+.t-board-col .board svg { width: 100%; height: auto; display: block; border-radius: 8px; cursor: pointer; }
+.t-board-bar { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.t-timer { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.t-setup { margin-top: 14px; } .t-setup summary { cursor: pointer; color: var(--muted); }
+.t-setup textarea { width: 100%; margin: 8px 0; padding: 8px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+
+.t-chat-col { display: flex; flex-direction: column; min-height: 60vh; }
+.t-chat { flex: 1; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; max-height: 72vh; padding-right: 4px; }
+.msg { max-width: 92%; padding: 10px 14px; border-radius: 14px; line-height: 1.5; }
+.msg.tutor { background: var(--surface); border: 1px solid var(--border); align-self: flex-start; border-bottom-left-radius: 4px; }
+.msg.student { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); align-self: flex-end; border-bottom-right-radius: 4px; }
+.msg.question { border-color: var(--accent); }
+.msg.question .q { font-size: 1.08em; font-weight: 600; }
+.msg.hint { border-color: var(--warn); }
+.msg.good { border-color: var(--good); } .msg.bad { border-color: var(--bad); }
+.msg .tag-line { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 2px; }
+.msg .btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.msg .btns button { padding: 4px 10px; font-size: 13px; }
+.msg.lesson h4 { margin: 10px 0 2px; font-size: 13px; }
+.msg.lesson p { margin: 0 0 6px; }
+.t-actions { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); margin-top: 12px; }
+.t-next { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); padding-top: 10px; min-height: 30px; }
+.t-next button { padding: 2px 10px; font-size: 12px; }
+.t-courses select { max-width: 100%; padding: 4px 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); margin: 6px 6px 6px 0; }
+.typing { color: var(--muted); font-style: italic; }
+
+/* moves and squares in messages: hover to see them, click to play them on the board */
+.mv-link, .sq-link { cursor: pointer; border-radius: 4px; padding: 0 2px; text-decoration: underline dotted; text-underline-offset: 3px; }
+.mv-link.us { color: var(--info); } .mv-link.them { color: var(--bad); }
+.sq-link { color: var(--warn); }
+.mv-link:hover, .sq-link:hover { background: var(--surface-2); text-decoration-style: solid; }
+
+.t-courses { background: var(--surface); border: 1px solid var(--accent); border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; }
+.t-courses summary { cursor: pointer; font-weight: 600; }
+.t-courses .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.t-layout > .t-courses { grid-column: 1 / -1; margin-bottom: 0; }

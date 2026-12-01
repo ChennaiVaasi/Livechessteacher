@@ -12,11 +12,17 @@
       <div class="tiles">
         <div class="tile"><div class="k">Evaluation (White)</div><div class="v">${esc(r.evaluation.display_white)}</div></div>
         <div class="tile"><div class="k">Practical</div><div class="v" style="font-size:16px">${esc(p.label)}</div></div>
-        <div class="tile"><div class="k">Find acceptable move @${r.rating}</div><div class="v">${pct(p.p_find_acceptable)}</div></div>
+        <div class="tile"><div class="k">Find acceptable move @${r.rating}</div><div class="v">${pct(p.p_find_acceptable)}</div>
+          ${r.models && r.models.compare ? `<div class="small muted">Maia: ${pct(r.models.p_find_acceptable_compare)}</div>` : ""}</div>
         <div class="tile"><div class="k">Acceptable moves</div><div class="v">${p.acceptable_moves.length}</div></div>
         <div class="tile"><div class="k">Ease</div><div class="v">${pct(p.ease)}</div></div>
       </div>
-      ${r.provenance.human_model.includes("heuristic") ? `<div class="flag">Human likelihoods come from the heuristic stand-in until Maia-3 is connected.</div>` : ""}
+      ${r.provenance.human_model.includes("heuristic") ? `<div class="flag">Human likelihoods come from the heuristic stand-in: the human model service is not running.</div>` : ""}
+      ${r.models && r.models.compare ? `<details class="models-box" open><summary class="small">Human models compared: ${esc(r.models.primary)} (used) vs ${esc(r.models.compare)} (comparison only)</summary>
+        <table><thead><tr><th>Move</th><th>${esc(r.models.primary)}</th><th>${esc(r.models.compare)}</th><th>Loss</th><th></th></tr></thead><tbody>
+        ${r.models.rows.map((m) => `<tr><td><strong>${esc(m.move)}</strong></td><td>${pct(m.primary)}</td><td class="muted">${m.compare == null ? "—" : pct(m.compare)}</td>
+          <td>${m.loss ? "−" + pct(m.loss) : "0"}</td><td><span class="tag ${m.tag.replace(/ /g, "-")}">${esc(m.tag)}</span></td></tr>`).join("")}
+        </tbody></table></details>` : ""}
       <h3>What to teach (${esc(r.level.name)}: ${esc(r.level.style)})</h3>
       ${r.teaching_decisions.map((d) => `<div class="decision"><div class="ap">${esc(d.approach)} <span class="tag">${esc(d.experience)}</span></div>
         <div class="ch">${esc(d.characteristic)}</div><div class="small">${esc(d.evidence)}</div></div>`).join("")}

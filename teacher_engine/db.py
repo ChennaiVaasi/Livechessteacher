@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, kind TEXT, payload TEXT, status TEXT DEFAULT 'queued', error TEXT,
   created REAL, started REAL, finished REAL);
 CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS saved (id INTEGER PRIMARY KEY, kind TEXT, text TEXT UNIQUE, label TEXT, created REAL);
 """
 
 

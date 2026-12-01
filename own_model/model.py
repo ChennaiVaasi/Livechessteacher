@@ -4,6 +4,7 @@ Input  : the last HISTORY positions (12 piece planes each, side-to-move perspect
          en-passant file, 50-move counter; plus both players' ratings and the mover's clock.
 Trunk  : residual conv blocks; every block is modulated (FiLM) by an embedding of
          (own rating, opponent rating, clock), so one network covers every rating range.
+Pool   : optional rating-pool embedding (unknown / Lichess online / FIDE over-the-board) in the same FiLM input.
 Time   : both clocks, the time control (base + increment), the share of base time left, who is
          ahead on the clock, and how long the opponent took on their last move (from %clk).
 Heads  : policy over N_MOVES move slots (illegal moves masked at use time); game result from the
@@ -76,13 +77,17 @@ class Block(nn.Module):
 
 
 class HumanMoveNet(nn.Module):
-    def __init__(self, channels: int = 128, blocks: int = 10, cond: int = 128):
+    def __init__(self, channels: int = 128, blocks: int = 10, cond: int = 128, pool: bool = False):
+        """pool=True adds the rating-pool input (unknown / Lichess / FIDE, meta field "pool"); v2 checkpoints
+        were trained without it and load with pool=False."""
         super().__init__()
-        self.config = {"channels": channels, "blocks": blocks, "cond": cond}
+        self.config = {"channels": channels, "blocks": blocks, "cond": cond, "pool": pool}
         c_in = HISTORY * 12 + 7
         self.e_self, self.e_oppo = nn.Embedding(ELO_BINS, 48), nn.Embedding(ELO_BINS, 48)
         self.t_mlp = nn.Sequential(nn.Linear(N_TIME, 32), nn.ReLU())
-        self.cond = nn.Sequential(nn.Linear(48 + 48 + 32, cond), nn.ReLU(), nn.Linear(cond, cond), nn.ReLU())
+        self.e_pool = nn.Embedding(3, 16) if pool else None
+        self.cond = nn.Sequential(nn.Linear(48 + 48 + 32 + (16 if pool else 0), cond), nn.ReLU(),
+                                  nn.Linear(cond, cond), nn.ReLU())
         self.stem = nn.Sequential(nn.Conv2d(c_in, channels, 3, padding=1, bias=False), nn.BatchNorm2d(channels), nn.ReLU())
         self.blocks = nn.ModuleList([Block(channels, cond) for _ in range(blocks)])
         self.p_conv = nn.Sequential(nn.Conv2d(channels, 16, 1, bias=False), nn.BatchNorm2d(16), nn.ReLU())
@@ -95,9 +100,13 @@ class HumanMoveNet(nn.Module):
 
     def forward(self, boards, meta):
         x = planes(boards, meta)
-        cond = self.cond(torch.cat([self.e_self(elo_bin(meta[:, M["elo_self"]])),
-                                    self.e_oppo(elo_bin(meta[:, M["elo_oppo"]])),
-                                    self.t_mlp(time_features(meta))], 1))
+        feats = [self.e_self(elo_bin(meta[:, M["elo_self"]])), self.e_oppo(elo_bin(meta[:, M["elo_oppo"]])),
+                 self.t_mlp(time_features(meta))]
+        if self.e_pool is not None:
+            pool = meta[:, M["pool"]].long().clamp(0, 2) if meta.shape[1] > M["pool"] else \
+                torch.zeros(meta.shape[0], dtype=torch.long, device=meta.device)
+            feats.append(self.e_pool(pool))
+        cond = self.cond(torch.cat(feats, 1))
         x = self.stem(x)
         for blk in self.blocks:
             x = blk(x, cond)

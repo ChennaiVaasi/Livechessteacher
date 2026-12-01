@@ -61,7 +61,9 @@ def classify_error(fen: str, played_uci: str, best_uci: str) -> tuple[str, str]:
     d = E.diff(after_best, after_played, tagged_difference(after_best, after_played))
     if d["primary"]:
         row = next(r for r in d["rows"] if r["element"] == d["primary"])
-        if row[side][1] < row[side][0] or d["primary"] == "material":
+        if d["primary"] == "material":
+            return "material", "it gives up material"
+        if row[side][1] < row[side][0]:
             return d["primary"], row["statements"][0] if row["statements"] else f"{E.TITLE[d['primary']]} gets worse"
     return "calculation", "no lasting strategic difference: the move is concretely worse"
 
@@ -129,7 +131,7 @@ def _hint_ladder(fen: str, rating: int) -> dict:
             me = "white" if board.turn else "black"
             top = detect_goals(fen, sides=[me], top_n=2, search=False)["goals"][me][0]
             hints.append({"level": 1, "kind": "goal", "text": f"What is {side} trying to achieve? Think about: {top['name'].lower()}.",
-                          "evidence": f"top-ranked goal for {side} (G = {top['G']})"})
+                          "evidence": f"the main goal for {side}"})
         except Exception:  # noqa: BLE001
             hints.append({"level": 1, "kind": "goal", "text": f"What is {side} trying to achieve here?", "evidence": "goal ranking unavailable"})
     el, statement = effect_of(fen, best["uci"])
@@ -142,7 +144,7 @@ def _hint_ladder(fen: str, rating: int) -> dict:
                   "text": f"Look at your {chess.piece_name(piece.piece_type)} on {chess.square_name(mv.from_square)}.",
                   "evidence": "the piece the best move uses", "squares": [chess.square_name(mv.from_square)]})
     hints.append({"level": 4, "kind": "move", "text": f"The move is {best['san']}.",
-                  "evidence": f"engine line {' '.join(best['pv'][:5])} ({best['display']})", "move": best["uci"]})
+                  "evidence": f"the main line: {' '.join(best['pv'][:5])}", "move": best["uci"]})
     return {"hints": hints, "best": best["san"], "best_uci": best["uci"],
             "most_natural": _san(board, human_top), "p_find": round(probs.get(best["uci"], 0.0), 4)}
 
@@ -163,17 +165,19 @@ def _own_model_find(fen: str, move: str, rating: int, base: int) -> dict | None:
     try:
         with urllib.request.urlopen(OWN_URL.rstrip("/") + "/health", timeout=1) as r:
             json.load(r)
-        body = json.dumps({"fen": fen, "move": move, "ratings": [rating], "base": base}).encode()
+        from .human import RATING_POOL
+        body = json.dumps({"fen": fen, "move": move, "ratings": [rating], "base": base, "pool": RATING_POOL}).encode()
         req = urllib.request.Request(OWN_URL.rstrip("/") + "/find", data=body, headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=5) as r:
-            return json.load(r)["by_rating"][0]
+            res = json.load(r)
+            return {**res["by_rating"][0], "think_times_learned": res.get("think_times_learned", True)}
     except Exception:  # noqa: BLE001
         return None
 
 
 def wait_guidance(fen: str, best_uci: str, p_find: float, rating: int, base: int = 600) -> dict:
     own = _own_model_find(fen, best_uci, rating, base)
-    if own:
+    if own and own.get("think_times_learned", True):
         t = own["think_time_when_found_s"]
         return {"source": "own model (learned think times)", "p_find": own["p_find_with_full_clock"],
                 "expected_seconds_to_find": t, "find_curve": own["find_curve"], "verdict": own["verdict"],
@@ -186,7 +190,7 @@ def wait_guidance(fen: str, best_uci: str, p_find: float, rating: int, base: int
         verdict, advice = "few players find it", "Hard at this level: offer hint 1 after about a minute, hint 2 soon after."
     else:
         verdict, advice = "almost nobody finds it", "Very hard at this level: start with hint 1 early, or use it as a demonstration."
-    return {"source": "heuristic from the human model's probability (think-time model not running)",
+    return {"source": "heuristic from the human model's probability (no model with learned think times)",
             "p_find": round(p_find, 4), "expected_seconds_to_find": None, "verdict": verdict, "advice": advice}
 
 
@@ -204,6 +208,7 @@ def panel_fast(fen: str, rating: int, base: int = 600) -> dict:
         p_best = rt().predictor.predict(board, rating).get(best_uci, 0.0)
     tempting = next((c for c in cands if c["uci"] != best_uci and c["loss"] > 0.08 and c["probability"] >= 0.1), None)
     likely = [{"move": c["san"], "uci": c["uci"], "probability": c["probability"], "tag": c["tag"],
+               "p_compare": c.get("probability_compare"),
                "loss": round(c["loss"], 3), "eval": c["display"]} for c in cands[:5]]
     prof = E.profile(board)
     return {
@@ -221,7 +226,8 @@ def panel_fast(fen: str, rating: int, base: int = 600) -> dict:
         "prepared": db.is_cached("hints", fen, rating) and db.is_cached("panel_full", fen, rating),
         "elements": [{"element": k, "title": v["title"], "white": v["white"], "black": v["black"], "verdict": v["verdict"]}
                      for k, v in prof.items()],
-        "human_model": rt().predictor.name, "evaluator": rt().evaluator.name,
+        "human_model": rt().predictor.name, "compare_model": a["human"].get("compare_model"),
+        "evaluator": rt().evaluator.name,
         "seconds": round(time.time() - t0, 2),
     }
 
@@ -245,12 +251,42 @@ def _panel_full(fen: str, rating: int) -> dict:
         after = board.copy()
         after.push(chess.Move.from_uci(tm["uci"]))
         reply = move_evals(after, fast=True)[0] if not after.is_game_over() else None
+        why = classify_error(fen, tm["uci"], best_uci)[1]
+        if reply:                                     # say what the refutation wins, when it wins something
+            from .focus import material_words
+            from .tactics import _swing
+            if reply["cp"] >= 90_000:
+                why = "it allows mate"
+            else:
+                lost = material_words(_swing(after, after.turn, [reply["san"], *reply["pv"][1:5]]))
+                if lost:
+                    why = "it loses " + lost.replace("winning ", "", 1)
         tempting = {"move": tm["san"], "probability": tm["probability"],
-                    "why": classify_error(fen, tm["uci"], best_uci)[1],
+                    "why": why,
                     "refutation": ([reply["san"], *reply["pv"][1:3]] if reply else [])}
-    p_best = rt().predictor.predict(board, rating).get(best_uci, 0.0)
-    teacher_script = S.build(fen, rating, r, likely, tempting, effect_of(fen, best_uci), evs[0]["san"], p_best)
-    return {"script": teacher_script,
+    probs = rt().predictor.predict(board, rating)
+    p_best = probs.get(best_uci, 0.0)
+    # tactics first: the opponent's threat (null-move test), which likely moves meet it, and best vs. most popular
+    from . import focus as FO
+    th = FO.threat(board)
+    meets = None
+    if th:
+        cands = [c for c in a["candidates"][:4]]
+        if best_uci not in [c["uci"] for c in cands]:
+            cands.append(next(c for c in a["candidates"] if c["uci"] == best_uci))
+        meets = [{"move": c["san"], "uci": c["uci"], "stops": FO.stops(board, c["uci"], th),
+                  "probability": c["probability"]} for c in cands]
+    other = next((c for c in a["candidates"] if c["uci"] != best_uci and c["probability"] >= 0.08), None)
+    comparison = FO.compare(board, best_uci, other["uci"], th, probs, rating) if other else None
+    teacher_script = S.build(fen, rating, r, likely, tempting, effect_of(fen, best_uci), evs[0]["san"], p_best,
+                             threat=th, meets=meets, comparison=comparison)
+    from . import frameworks as FW
+    try:
+        questions = FW.build(board, rating, r, threat=th, meets=meets, comparison=comparison, likely=likely,
+                             tempting=tempting, best_uci=best_uci, goal_sentence=S.goal_sentence)
+    except Exception as e:  # noqa: BLE001
+        questions = {"frameworks": [], "error": str(e)}
+    return {"script": teacher_script, "questions": questions,
             "evaluation": {"display_white": ev["display_white"], "best_move": ev["best_move"], "best_uci": ev["best_uci"],
                            "pv": ev["pv"][:6], "depth": "full", "equally_good": near, "teacher_only": True},
             "level": r["level"], "what_to_teach": r["teaching_decisions"], "values": r["values"],
@@ -260,14 +296,29 @@ def _panel_full(fen: str, rating: int) -> dict:
             "limitation": r["limitation"]}
 
 
-def panel_full(fen: str, rating: int) -> dict:
-    """What to teach here (orchestrator), goals, practical value: ~5–6 s the first time, then cached."""
+def panel_full(fen: str, rating: int, prev_fen: str | None = None, last_move: str | None = None) -> dict:
+    """What to teach here (orchestrator), goals, practical value: ~5–6 s the first time, then cached.
+    With the previous position and move, the questions also start with "What changed?"."""
     t0 = time.time()
-    _board(fen)
+    board = _board(fen)
     cached = db.is_cached("panel_full", fen, rating)
     out = db.cached("panel_full", fen, rating, lambda: _panel_full(fen, rating))
+    if prev_fen and last_move and out.get("questions", {}).get("frameworks") is not None:
+        from . import focus as FO
+        from . import frameworks as FW
+        try:
+            ch = FW.what_changed(prev_fen, last_move, board, FO.threat(board))
+        except Exception:  # noqa: BLE001
+            ch = None
+        if ch:
+            fws = list(out["questions"]["frameworks"])
+            fws.insert(1 if fws and fws[0]["key"] == "urgency" else 0, ch)
+            out = {**out, "questions": {**out["questions"], "frameworks": fws}}
     ladder = hint_ladder(fen, rating)
-    return {**out, "hints": ladder["hints"], "p_find_best": ladder["p_find"], "cached": cached,
+    from . import frameworks as FW
+    nudges = FW.nudge_plan(ladder["p_find"], (out.get("questions") or {}).get("frameworks") or [],
+                           ladder["hints"], (out.get("evaluation") or {}).get("best_move", ""))
+    return {**out, "nudges": nudges, "hints": ladder["hints"], "p_find_best": ladder["p_find"], "cached": cached,
             "seconds": round(time.time() - t0, 2)}
 
 
@@ -311,7 +362,7 @@ def respond(fen: str, rating: int, move: str, seconds: float | None = None, hint
             "Why is it good? What does it change in the position?"
         out["teacher_notes"] = [popular] + ([f"What {san} does ({TITLES[el].lower()}): {st}."]
                                             if el and st else []) + \
-            ["Next: show a contrast position where the same move fails (Compose, minimal contrast, seeded from this position)."]
+            ["Next: use the contrast button to show where this idea stops working."]
     else:
         element, reason = classify_error(fen, uci, best["uci"])
         after = board.copy()
@@ -322,7 +373,12 @@ def respond(fen: str, rating: int, move: str, seconds: float | None = None, hint
                                  "refutation": line, "refutation_uci_first": reply["uci"] if reply else None}
         out["say_to_student"] = (f"Let's check {san}. What can your opponent do now?" if verdict != "inaccuracy"
                                  else f"{san} is playable, but there is something better. Look again.")
-        out["teacher_notes"] = [popular, f"{verdict.capitalize()}: {reason} ({TITLES.get(element)}).",
+        try:
+            fk = failure_kind(fen, uci) if verdict in ("mistake", "blunder", "inaccuracy") else None
+        except Exception:  # noqa: BLE001
+            fk = None
+        out["failure"] = fk
+        out["teacher_notes"] = ([f"{fk['label']}: {fk['teacher']}"] if fk else []) + [popular, f"{verdict.capitalize()}: {reason} ({TITLES.get(element)}).",
                                 f"Refutation: {' '.join(line)}" if line else "No forcing refutation; the loss is positional.",
                                 f"Better was {best['san']}." + (" This is the tempting mistake at this level." if tempting else "")]
     return out
@@ -385,3 +441,269 @@ def prepare(fens: list[str], rating: int) -> dict:
 def prepare_status(fens: list[str], rating: int) -> dict:
     rows = [{"fen": f, "ready": db.is_cached("panel_full", f, rating) and db.is_cached("hints", f, rating)} for f in fens]
     return {"positions": rows, "ready": sum(r["ready"] for r in rows), "total": len(rows), "queue": db.queue_status()}
+
+
+# ============================================================================ calculation check: position A -> B
+def _verdict(loss: float) -> str:
+    return ("best" if loss <= 0.005 else "good" if loss <= 0.03 else "inaccuracy" if loss <= 0.08
+            else "mistake" if loss <= 0.2 else "blunder")
+
+
+def calculate(fen: str, moves: list[str], rating: int = 1400) -> dict:
+    """The student calculated `moves` from position A (`fen`) to position B. Check every move of the line:
+    is the student's own move sound, and did the opponent have something stronger than the move the student
+    assumed? Then judge B: who stands better there, and is B a sensible place to stop calculating?"""
+    from .evaluator import fmt_cp
+    from . import script as S
+    start = _board(fen)
+    if not moves:
+        raise ValueError("play at least one move of the line")
+    moves = moves[:16]
+    me_white = start.turn
+    me, opp = ("White", "Black") if me_white else ("Black", "White")
+    b = start.copy()
+    hist: list[str] = []
+    steps, brk = [], None
+    for i, mv in enumerate(moves):
+        if b.is_game_over():
+            raise ValueError(f"the game is over before move {i + 1} of the line")
+        try:
+            m = chess.Move.from_uci(mv)
+            if m not in b.legal_moves:
+                raise ValueError
+        except ValueError:
+            try:
+                m = b.parse_san(mv)
+            except ValueError:
+                raise ValueError(f"move {i + 1} of the line ({mv}) is not legal") from None
+        evs = move_evals(b)
+        best = evs[0]
+        ev = next((e for e in evs if e["uci"] == m.uci()), None)
+        if ev is None:                                     # not among the analysed moves: evaluate it directly
+            after = b.copy(stack=False)
+            after.push(m)
+            cp = -rt().evaluator.evaluate(after)[0] if not after.is_game_over() else (100000 if after.is_checkmate() else 0)
+            ev = {"uci": m.uci(), "san": b.san(m), "cp": cp}
+        loss = max(0.0, expected_score(best["cp"]) - expected_score(ev["cp"]))
+        mine = b.turn == me_white
+        probs = rt().predictor.predict(b, rating, None, hist, {e["uci"]: e["cp"] for e in evs})
+        step = {"ply": i + 1, "side": "White" if b.turn else "Black", "mine": mine, "move": b.san(m), "uci": m.uci(),
+                "verdict": _verdict(loss), "loss": round(loss, 3), "chosen_by": round(probs.get(m.uci(), 0.0), 4),
+                "fen_before": b.fen(),
+                "best": None if best["uci"] == m.uci() else {
+                    "move": best["san"], "uci": best["uci"], "line": best.get("pv", [])[:5],
+                    "found_by": round(probs.get(best["uci"], 0.0), 4)}}
+        if brk is None and loss > 0.08:
+            brk = i
+        steps.append(step)
+        hist.append(m.uci())
+        b.push(m)
+
+    # position B
+    def me_cp(board: chess.Board) -> float:
+        if board.is_game_over():
+            return 0.0 if not board.is_checkmate() else (-100000 if board.turn == me_white else 100000)
+        cp, _ = rt().evaluator.evaluate(board)
+        return cp if board.turn == me_white else -cp
+    a_cp, b_cp = me_cp(start), me_cp(b)
+    after_b, quiet, pending = [], True, None
+    if not b.is_game_over():
+        _, pv = rt().evaluator.evaluate(b)
+        after_b = pv[:6]
+        if b.is_check():
+            quiet, pending = False, None
+        tmp = b.copy(stack=False)
+        for k, san in enumerate(pv[:2]):          # a capture, check or promotion in the next two moves
+            try:
+                nxt = tmp.parse_san(san)
+            except ValueError:
+                break
+            if tmp.is_capture(nxt) or tmp.gives_check(nxt) or nxt.promotion:
+                quiet = False
+                pending = pending or {"move": san, "side": "White" if tmp.turn else "Black",
+                                      "after": " ".join(pv[:k]) or None}
+                break
+            tmp.push(nxt)
+    white = lambda cp: cp if me_white else -cp     # noqa: E731
+
+    # plain-language summary
+    say = []
+    if brk is None:
+        say.append(f"The line holds: every move in it is sound, and {opp}'s replies are the best ones (or close).")
+    else:
+        s = steps[brk]
+        if s["mine"]:
+            say.append(f"The line goes wrong at move {s['ply']}: {s['move']} is a {s['verdict']}. "
+                       f"{s['best']['move']} was better.")
+        else:
+            line = " ".join(s["best"]["line"][1:4])
+            say.append(f"The line breaks at move {s['ply']}: {opp} does not have to play {s['move']}. "
+                       f"{s['best']['move']} is stronger{f' ({line} follows)' if line else ''}. "
+                       f"At {rating}, {S.finds(s['best']['found_by'])}"
+                       + (", so in a real game the line may still work." if s["best"]["found_by"] < 0.15 else "."))
+    say.append(f"At position B: {S.eval_words(white(b_cp))}"
+               + (f" At A: {S.eval_words(white(a_cp))}" if abs(b_cp - a_cp) >= 60 else ""))
+    if b.is_checkmate():
+        say.append("B is checkmate: the calculation is complete.")
+    elif not quiet:
+        if pending:
+            when = f"after {pending['after']}, " if pending["after"] else ""
+            say.append(f"B is not a good place to stop: {when}{pending['side']} still has {pending['move']} "
+                       f"(a capture or check). Keep calculating until the position is quiet.")
+        else:
+            say.append("B is not a good place to stop: the king is in check. Keep calculating.")
+    else:
+        say.append("B is quiet (no captures or checks pending), so it is a sensible place to stop and judge.")
+    mine_steps = [s for s in steps if s["mine"]]
+    if mine_steps:
+        hard = min(mine_steps, key=lambda s: s["chosen_by"])
+        if hard["chosen_by"] < 0.15:
+            say.append(f"The hardest move of the line to see is {hard['move']} (move {hard['ply']}): "
+                       f"at {rating}, {S.how_often(hard['chosen_by'])} play it.")
+    return {"start_fen": fen, "end_fen": b.fen(), "calculating_side": me, "rating": rating,
+            "steps": steps, "breaks_at": None if brk is None else brk + 1,
+            "eval_a": fmt_cp(white(a_cp)), "eval_b": fmt_cp(white(b_cp)), "eval_perspective": "white",
+            "b_quiet": quiet, "b_pending": pending, "after_b": after_b, "say": say}
+
+
+# ============================================================================ human move prediction panel
+def _own_post(path: str, body: dict, timeout: float = 30) -> dict | None:
+    try:
+        from .human import RATING_POOL
+        body = {"pool": RATING_POOL, **body}               # the student ratings' scale (FIDE by default)
+        req = urllib.request.Request(OWN_URL.rstrip("/") + path, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def human_panel(fen: str, rating: int = 1400, base: int = 600, inc: int = 0) -> dict:
+    """How players of different strength play this position (CircleChess human model), with each move judged
+    in words (no engine numbers), think times, and the chance of a mistake at the student's rating."""
+    from .words import how_much_worse
+    board = _board(fen)
+    bands = sorted({max(600, rating - 400), rating, min(2800, rating + 400)})
+    pol = {}
+    for r_ in bands:
+        # no clock: the real clock is not known here, and a made-up one (e.g. a full 10 minutes at move 41) is
+        # a situation the model never saw in training, which distorts its prediction badly
+        res = _own_post("/policy", {"fen": fen, "elo_self": r_, "elo_oppo": r_, "base": base, "inc": inc})
+        if res and res.get("policy"):
+            pol[r_] = res
+    if not pol:
+        return {"available": False, "note": "The CircleChess human model is not running."}
+    evs = move_evals(board)
+    best = evs[0]
+    es = {e["uci"]: expected_score(e["cp"]) for e in evs}
+    top = sorted(pol.get(rating, next(iter(pol.values())))["policy"].items(), key=lambda t: -t[1])[:6]
+    if best["uci"] not in [u for u, _ in top]:
+        top.append((best["uci"], pol.get(rating, {}).get("policy", {}).get(best["uci"], 0.0)))
+    compare = None
+    if rt().compare is not None:
+        try:
+            compare = rt().compare.predict(board, rating)
+        except Exception:  # noqa: BLE001
+            compare = None
+    rows = []
+    for uci, _ in top:
+        loss = max(0.0, expected_score(best["cp"]) - es.get(uci, 0.0)) if uci in es else None
+        quality = ("best" if uci == best["uci"] else how_much_worse(loss) if loss is not None else "not checked")
+        own = pol.get(rating)
+        rows.append({"move": board.san(chess.Move.from_uci(uci)), "uci": uci, "quality": quality,
+                     "by_rating": {str(r_): round(pol[r_]["policy"].get(uci, 0.0), 4) for r_ in pol},
+                     "think_s": (own or {}).get("think_time_by_move_s", {}).get(uci),
+                     "maia": round(compare.get(uci, 0.0), 4) if compare else None})
+    risk = _own_post("/mistake", {"fen": fen, "rating": rating, "base": base, "inc": inc}, timeout=60)
+    own = pol.get(rating) or {}
+    p_good = sum(p for u, p in own.get("policy", {}).items() if u in es and expected_score(best["cp"]) - es[u] <= 0.03)
+    return {"available": True, "model": getattr(rt().predictor, "name", "CircleChess"), "rating": rating,
+            "bands": [str(b) for b in pol], "rows": rows,
+            "p_good_move": round(p_good, 4),
+            "typical_think_s": own.get("expected_think_time_s"),
+            "risk": ({"mistake": risk.get("p_mistake"), "blunder": risk.get("p_blunder")} if risk and "p_mistake" in risk else None),
+            "compare_model": rt().compare.name if (rt().compare and compare) else None,
+            "time_control": f"{base // 60}+{inc}"}
+
+
+# ============================================================================ why a move fails (instructive labels)
+MOTIF_WORDS = {"fork": "a fork", "pin": "a pin", "discovered attack": "a discovered attack", "back-rank": "a back-rank trick",
+               "removal of the defender": "the removal of a defender", "checkmate": "mate"}
+
+
+def failure_kind(fen: str, played_uci: str) -> dict | None:
+    """Name the instructive reason a move fails, most specific first:
+    move order (the move is in the best line, but later), ignoring the threat, allowing a tactic, leaving a piece
+    unprotected, losing material, a positional mistake. 'student' never contains the better move; 'teacher' does."""
+    from .tactics import _swing, mechanism
+    board = _board(fen)
+    played = chess.Move.from_uci(played_uci)
+    san = board.san(played)
+    evs = move_evals(board)
+    best = evs[0]
+    if best["uci"] == played_uci:
+        return None
+    me, opp = ("White", "Black") if board.turn else ("Black", "White")
+    # 1. ignoring (the most important lesson when it applies) the opponent's threat
+    from . import focus as FO
+    th = FO.threat(board)
+    if th and not FO.stops(board, played_uci, th):
+        return {"kind": "ignores_threat", "label": "Ignores the threat",
+                "student": f"This ignores {opp}'s threat. What does {opp} want to do?",
+                "teacher": f"{san} ignores the threat {th['move']}" + (f" ({th['words']})" if th["words"] else "") + "."}
+    # 2. move order: the same move appears later in the best line, for the same side
+    b, order = board.copy(stack=False), []
+    for k, s in enumerate(best.get("pv", [])[:6]):
+        try:
+            m = b.parse_san(s)
+        except ValueError:
+            break
+        if k % 2 == 0:
+            order.append(m)
+        b.push(m)
+    if any(m.from_square == played.from_square and m.to_square == played.to_square for m in order[1:]):
+        first = " ".join(best["pv"][:2])
+        return {"kind": "move_order", "label": "Move-order mistake",
+                "student": f"Right idea, wrong move order: {san} is good, but not yet. Something has to happen first. What?",
+                "teacher": f"Right idea, wrong order: first {first}, then {san} ({' '.join(best['pv'][:5])})."}
+    after = board.copy(stack=False)
+    after.push(played)
+    reply = move_evals(after)[0] if not after.is_game_over() else None
+    if reply:
+        rm = chess.Move.from_uci(reply["uci"])
+        mech = mechanism(after, rm)
+        motif = next((MOTIF_WORDS[t] for t in mech["motifs"] if t in MOTIF_WORDS), None)
+        lost = _swing(after, after.turn, [reply["san"], *reply.get("pv", [])[1:5]])
+        # 3. allowing a tactic
+        if motif and (lost >= 80 or reply["cp"] >= 90_000):
+            return {"kind": "allows_tactic", "label": f"Allows {motif}",
+                    "student": f"This allows {motif}. Look at {opp}'s checks, captures and threats.",
+                    "teacher": f"{san} allows {motif}: {reply['san']} ({' '.join(reply.get('pv', [])[1:4])})."}
+        # 4. a piece left unprotected / 5. material
+        el, reason = classify_error(fen, played_uci, best["uci"])
+        if el == "tactics":
+            return {"kind": "hangs", "label": "Leaves a piece unprotected",
+                    "student": f"Careful: {reason}. What can {opp} take?",
+                    "teacher": f"{san}: {reason}; {opp} answers {reply['san']}."}
+        if lost >= 80:
+            return {"kind": "material", "label": "Loses material",
+                    "student": f"This loses material. What can {opp} take, and what do you lose?",
+                    "teacher": f"{san} loses material: {' '.join([reply['san'], *reply.get('pv', [])[1:4]])}."}
+        # 6. a winning position thrown away: into a loss, or into a draw (without losing material)
+        best_es = expected_score(best["cp"])
+        played_es = 1 - expected_score(reply["cp"])
+        if best_es >= 0.8 and played_es < 0.35:
+            return {"kind": "throws_win", "label": "Turns a win into a loss",
+                    "student": f"Careful: this turns a winning position into a losing one. What can {opp} do now?",
+                    "teacher": f"{san} turns the win into a loss: {opp} answers {reply['san']} "
+                               f"({' '.join(reply.get('pv', [])[1:4])}); {best['san']} was winning."}
+        if best_es >= 0.8 and played_es < 0.65:
+            return {"kind": "lets_win_slip", "label": "Lets the win slip",
+                    "student": "This lets the win slip: nothing is lost, but the win is gone. Is there a more forceful move?",
+                    "teacher": f"{san} lets the win slip; {best['san']} keeps it ({' '.join(best.get('pv', [])[:4])})."}
+        # 7. positional
+        return {"kind": "positional", "label": "Positional mistake",
+                "student": "Nothing is lost at once, but your position gets worse. What does the move give up?",
+                "teacher": f"{san}: {reason} ({TITLES.get(el, el)})."}
+    return None

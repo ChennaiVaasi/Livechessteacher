@@ -29,19 +29,25 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 
-from own_model.encoding import M  # noqa: E402
+from own_model.encoding import META, M, POOL_OF_SOURCE, POOL_UNKNOWN  # noqa: E402
 from own_model.model import HumanMoveNet, n_params  # noqa: E402
 
 
 def load(data_dir: str, prefix: str):
-    """{band: (boards int8 [N,H,64], meta int16 [N,META], legal int16 [N,128] | None)}"""
+    """{band: (boards int8 [N,H,64], meta int16 [N,META], legal int16 [N,128] | None)}
+    Shards written before the "pool" meta field existed get it from their source tag (POOL_OF_SOURCE)."""
     out = {}
     for path in sorted(glob.glob(os.path.join(data_dir, f"{prefix}_b*_*.npz"))):
-        b = int(os.path.basename(path).split("_")[1][1:])
+        name = os.path.basename(path).split("_")
+        b, source = int(name[1][1:]), name[2]
         z = np.load(path)
+        meta = z["meta"]
+        if meta.shape[1] < META:
+            col = np.full((len(meta), META - meta.shape[1]), POOL_OF_SOURCE.get(source, POOL_UNKNOWN), dtype=meta.dtype)
+            meta = np.concatenate([meta, col], 1)
         parts = out.setdefault(b, [[], [], []])
         parts[0].append(z["boards"])
-        parts[1].append(z["meta"])
+        parts[1].append(meta)
         parts[2].append(z["legal"] if "legal" in z else None)
     res = {}
     for b, (bo, me, le) in out.items():
@@ -81,6 +87,7 @@ def result_class(meta):
 def evaluate(model, ev, device, bands, batch=2048):
     model.eval()
     rows, tot_nll, tot_n = [], 0.0, 0
+    pool_stats: dict = {}                      # (band, pool) -> [nll, hits, n]
     for b in sorted(ev):
         boards, meta, legal = ev[b]
         nll, hits, n = 0.0, 0, len(boards)
@@ -99,8 +106,14 @@ def evaluate(model, ev, device, bands, batch=2048):
                 t_n += int(known.sum())
             y = me[:, M["move"]].long()
             lp = torch.log_softmax(logits, 1)
-            nll += float(-lp.gather(1, y[:, None]).sum())
-            hits += int((logits.argmax(1) == y).sum())
+            pos_nll = -lp.gather(1, y[:, None]).squeeze(1)
+            pos_hit = (logits.argmax(1) == y)
+            nll += float(pos_nll.sum())
+            hits += int(pos_hit.sum())
+            for p in me[:, M["pool"]].unique().tolist():
+                k = me[:, M["pool"]] == p
+                s = pool_stats.setdefault((b, int(p)), [0.0, 0, 0])
+                s[0] += float(pos_nll[k].sum()); s[1] += int(pos_hit[k].sum()); s[2] += int(k.sum())
         rows.append({"band": f"{bands[b]}-{bands[b + 1]}", "n": n, "log_loss": round(nll / max(1, n), 4),
                      "top1": round(hits / max(1, n), 4),
                      "think_mae_s": round(t_abs / t_n, 2) if t_n else None,
@@ -108,7 +121,11 @@ def evaluate(model, ev, device, bands, batch=2048):
         tot_nll += nll
         tot_n += n
     model.train()
-    return {"bands": rows, "log_loss": round(tot_nll / max(1, tot_n), 4),
+    names = {0: "unknown", 1: "lichess", 2: "fide"}
+    by_pool = [{"band": f"{bands[b]}-{bands[b + 1]}", "pool": names.get(p, str(p)), "n": s[2],
+                "log_loss": round(s[0] / s[2], 4), "top1": round(s[1] / s[2], 4)}
+               for (b, p), s in sorted(pool_stats.items()) if s[2]]
+    return {"bands": rows, "by_pool": by_pool, "log_loss": round(tot_nll / max(1, tot_n), 4),
             "top1": round(sum(r["top1"] * r["n"] for r in rows) / max(1, tot_n), 4)}
 
 
@@ -131,6 +148,8 @@ def main():
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--name", default="circlechess-human-v1")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--pool", action="store_true", help="rating-pool input (Lichess vs FIDE ratings), from shard source tags")
+    ap.add_argument("--pool-dropout", type=float, default=0.1, help="share of training positions shown with pool unknown")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     index = json.load(open(os.path.join(args.data, "index.json"), encoding="utf-8"))
@@ -140,7 +159,7 @@ def main():
     tr_bands = [b for b in sorted(tr) if len(tr[b][0])]
     print(f"train positions per band: {[len(tr[b][0]) for b in tr_bands]}; eval: {[len(ev[b][0]) for b in sorted(ev)]}")
     dev = torch.device(args.device)
-    model = HumanMoveNet(args.channels, args.blocks).to(dev)
+    model = HumanMoveNet(args.channels, args.blocks, pool=args.pool).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
     step, best = 0, float("inf")
     last = os.path.join(args.out, "last.pt")
@@ -173,6 +192,9 @@ def main():
             bo.append(tr[b][0][idx])
             me.append(tr[b][1][idx])
         bo, me = torch.cat(bo).to(dev, non_blocking=True), torch.cat(me).to(dev, non_blocking=True)
+        if args.pool and args.pool_dropout > 0:   # sometimes hide the pool, so "unknown" also works at use time
+            hide = torch.rand(me.shape[0], device=dev) < args.pool_dropout
+            me[hide, M["pool"]] = POOL_UNKNOWN
         lr = args.lr * min(1.0, (step + 1) / args.warmup) * 0.5 * (1 + math.cos(math.pi * min(1.0, step / args.steps)))
         for grp in opt.param_groups:
             grp["lr"] = lr
@@ -220,6 +242,10 @@ def write_report(out_dir, m, args, params):
         mae = r["think_mae_s"] if r["think_mae_s"] is not None else "—"
         lmae = r["think_log_mae"] if r["think_log_mae"] is not None else "—"
         lines.append(f"| {r['band']} | {r['n']} | {r['log_loss']} | {r['top1']} | {mae} | {lmae} |")
+    if m.get("by_pool"):
+        lines += ["", "By rating pool (Lichess online vs FIDE over-the-board ratings):", "",
+                  "| Rating band | Pool | Positions | Log-loss | Top-1 |", "|---|---|---|---|---|"]
+        lines += [f"| {r['band']} | {r['pool']} | {r['n']} | {r['log_loss']} | {r['top1']} |" for r in m["by_pool"]]
     with open(os.path.join(out_dir, "report.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
 

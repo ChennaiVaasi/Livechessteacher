@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game Review</title>
+<style>
+  :root { --bg:#f6f5f2; --panel:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#e3e1dc; --hit:#2b8a3e; --near:#e8a33d; --miss:#c92a2a;
+          --c0:#1c7ed6; --c1:#7048e8; --c2:#d9480f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#18181a; --panel:#222225; --ink:#ececef; --muted:#9a9aa2; --line:#333338; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  .wrap { max-width:1180px; margin:0 auto; padding:18px 16px 48px; }
+  h1 { font-size:18px; margin:0 0 4px; } .sub { color:var(--muted); font-size:13px; margin-bottom:12px; }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:14px; }
+  input[type=text] { flex:1 1 460px; min-width:0; padding:9px 11px; border:1px solid var(--line); border-radius:8px; background:var(--panel); color:var(--ink); font:13px ui-monospace,Consolas,monospace; }
+  button, select { padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:var(--panel); color:var(--ink); font:inherit; cursor:pointer; }
+  button.primary { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  label.inline { display:flex; align-items:center; gap:6px; color:var(--muted); }
+  .status { color:var(--muted); font-size:13px; margin:6px 0 14px; min-height:18px; } .err { color:var(--miss); }
+  .game { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:14px; }
+  .game b { font-size:15px; } .live { display:inline-block; padding:1px 7px; border-radius:4px; background:var(--miss); color:#fff; font-size:11px; font-weight:700; margin-left:6px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; margin-bottom:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .card h3 { margin:0 0 6px; font-size:14px; display:flex; align-items:center; gap:6px; }
+  .dot { width:10px; height:10px; border-radius:2px; display:inline-block; }
+  .big { font-size:28px; font-weight:700; font-variant-numeric:tabular-nums; line-height:1.1; }
+  .kv { display:grid; grid-template-columns:1fr auto; gap:2px 10px; font-size:13px; margin-top:6px; font-variant-numeric:tabular-nums; }
+  .kv span:nth-child(odd) { color:var(--muted); }
+  table { width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; font-variant-numeric:tabular-nums; }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:left; font-size:13px; white-space:nowrap; }
+  th { font-weight:600; color:var(--muted); position:sticky; top:0; background:var(--panel); }
+  td.p { font-weight:600; } td.hit { color:var(--hit); } td.near { color:var(--near); } td.miss { color:var(--miss); }
+  td .alt { color:var(--muted); font-weight:400; font-size:12px; margin-left:4px; }
+  tr.forced td { opacity:.45; } tr:hover td { background:color-mix(in srgb,var(--line) 45%,transparent); cursor:pointer; }
+  .tablewrap { overflow-x:auto; max-height:70vh; border-radius:10px; }
+  .choose { display:grid; gap:6px; } .choose button { text-align:left; }
+  .legend { color:var(--muted); font-size:12px; margin:6px 0 10px; }
+  .main { display:grid; grid-template-columns:minmax(0,440px) minmax(0,1fr); gap:18px; align-items:start; }
+  .side { position:sticky; top:10px; z-index:2; }
+  @media (max-width:900px) { .main { grid-template-columns:minmax(0,1fr); } .side { position:static; max-width:520px; } }
+  .boardbox { position:relative; width:100%; aspect-ratio:1; border-radius:6px; overflow:hidden; box-shadow:0 2px 10px rgba(0,0,0,.15); user-select:none; }
+  .board { display:grid; grid-template-columns:repeat(8,1fr); grid-template-rows:repeat(8,1fr); width:100%; height:100%; }
+  .sq { position:relative; display:flex; align-items:center; justify-content:center; }
+  .sq.l { background:#eeeed2; } .sq.d { background:#769656; }
+  .sq.last::after { content:""; position:absolute; inset:0; background:rgba(255,214,10,.3); }
+  .pc { font-size:min(7.4vw,46px); line-height:1; z-index:1; font-family:"Segoe UI Symbol","Noto Sans Symbols 2","DejaVu Sans",serif; }
+  .pc.w { color:#fff; text-shadow:0 0 2px #000,0 0 1px #000,0 1px 1px #000; } .pc.b { color:#111; text-shadow:0 0 1px rgba(255,255,255,.35); }
+  .coord { position:absolute; font-size:10px; font-weight:600; opacity:.75; z-index:1; } .coord.f { right:3px; bottom:1px; } .coord.r { left:3px; top:1px; }
+  .sq.l .coord { color:#769656; } .sq.d .coord { color:#eeeed2; }
+  svg.arrows { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:3; }
+  .nav { display:flex; gap:6px; margin-top:8px; align-items:center; flex-wrap:wrap; }
+  .nav .info { color:var(--muted); font-size:13px; flex:1 1 100%; }
+  .keys { display:flex; flex-wrap:wrap; gap:10px; font-size:12px; color:var(--muted); margin-top:6px; }
+  .chip { display:inline-block; padding:1px 6px; margin:1px 4px 1px 0; border-radius:5px; background:color-mix(in srgb,var(--line) 70%,transparent); font-size:12.5px; }
+  .chip.hit { background:color-mix(in srgb,var(--hit) 28%,transparent); font-weight:700; }
+  .chip.miss { background:color-mix(in srgb,var(--miss) 22%,transparent); font-weight:700; }
+  tr.next td { background:color-mix(in srgb,var(--near) 12%,transparent); }
+  .nexttag { font-size:10px; font-weight:700; color:#fff; background:var(--near); border-radius:4px; padding:0 5px; }
+  tr.sel td { background:color-mix(in srgb,var(--c0) 14%,transparent) !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Game review: how well each model predicted the moves played</h1>
+  <div class="sub">Paste a Lichess game, broadcast (live too) or study link. For every move: the probability each model gave the move actually played, and its rank among all legal moves.</div>
+  <div class="controls">
+    <input type="text" id="url" spellcheck="false" placeholder="https://lichess.org/broadcast/…/…/roundId/gameId   or   https://lichess.org/AbCdEfGh">
+    <button class="primary" id="go">Analyse</button>
+    <label class="inline">Ratings <select id="pool"><option value="">auto (Lichess game → Lichess, broadcast → FIDE)</option><option value="fide">FIDE</option><option value="lichess">Lichess</option></select></label>
+    <label class="inline"><input type="checkbox" id="live"> Live (refresh every 15 s)</label>
+  </div>
+  <div class="status" id="status"></div>
+  <div id="choose"></div>
+  <div id="game"></div>
+  <div class="cards" id="cards"></div>
+  <div class="main">
+    <div class="side">
+      <div class="boardbox"><div class="board" id="board"></div><svg class="arrows" id="arrows" viewBox="0 0 800 800"></svg></div>
+      <div class="nav">
+        <button id="first" title="Start">⏮</button><button id="prev" title="Previous move (←)">◀</button>
+        <button id="next" title="Next move (→)">▶</button><button id="last" title="Latest move">⏭</button>
+        <button id="flip">Flip</button><button id="open" title="Open this position on the analysis board">Open board ↗</button>
+        <div class="info" id="info"></div>
+      </div>
+      <div class="keys" id="keys"></div>
+    </div>
+    <div>
+      <div class="legend">Each model's 3 most expected moves with their probability; green = the move actually played. If the played move is not in its top 3 it is added in red with its probability and rank. The Played column is green when any model had it first, amber when in a top 3. Faded rows are left out of the totals: the first 3 moves (your models were not trained on them) and forced moves. Click a row (or use ← →) to show it on the board.</div>
+      <div class="tablewrap"><table id="tbl"></table></div>
+    </div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const COLORS = ["var(--c0)", "var(--c1)", "var(--c2)"];
+let timer = null, current = null, gameIndex = null, busy = false;
+const pct = x => x == null ? "—" : (100 * x).toFixed(1) + "%";
+const nice = l => l === "maia" ? "Maia-3" : l;
+const secs = s => s == null ? "—" : s >= 60 ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}` : s.toFixed(0) + " s";
+
+async function analyse(silent) {
+  if (busy) return; busy = true;
+  const url = $("url").value.trim(); if (!url) { busy = false; return; }
+  if (!silent) $("status").textContent = "Fetching the game from Lichess and running the models… (a long game takes ~20 s)";
+  try {
+    const r = await fetch("/review", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, pool: $("pool").value || undefined, game_index: gameIndex ?? undefined }) });
+    const d = await r.json();
+    if (d.error) { $("status").innerHTML = `<span class="err">${d.error}</span>`; return; }
+    if (d.choose) { showChoose(d.choose); $("status").textContent = "This is a whole broadcast round: pick a board."; return; }
+    current = d; render(d);
+    if (d.ongoing && !silent && !$("live").checked) { $("live").checked = true; $("live").onchange(); }   // live game: follow it
+    if (!d.ongoing && $("live").checked) { $("live").checked = false; $("live").onchange(); }            // finished: stop polling
+    $("status").textContent = `Updated ${new Date().toLocaleTimeString()}` + (d.ongoing ? " · game in progress" : "") +
+      (d.maia_error ? ` · ${d.maia_error}` : "");
+  } catch (e) { $("status").innerHTML = `<span class="err">${e}</span>`; }
+  finally { busy = false; }
+}
+
+function showChoose(games) {
+  $("choose").innerHTML = `<div class="choose">${games.map(g =>
+    `<button data-i="${g.index}">${g.white} ${g.white_elo ? "(" + g.white_elo + ")" : ""} – ${g.black} ${g.black_elo ? "(" + g.black_elo + ")" : ""} · ${g.result}</button>`).join("")}</div>`;
+  $("choose").querySelectorAll("button").forEach(b => b.onclick = () => { gameIndex = +b.dataset.i; $("choose").innerHTML = ""; analyse(); });
+}
+
+function render(d) {
+  $("game").innerHTML = `<div class="game"><b>${d.white} (${d.white_elo}) – ${d.black} (${d.black_elo})</b>
+    ${d.ongoing ? '<span class="live">LIVE</span>' : " · " + d.result}<br>
+    <span style="color:var(--muted)">${d.event || ""} · time control ${d.time_control} · ratings read as ${d.pool.toUpperCase()} · ${d.rows.length} plies</span></div>`;
+  $("cards").innerHTML = d.models.map((m, i) => {
+    const s = (d.summary[m] || {}), a = s.all;
+    if (!a) return `<div class="card"><h3><span class="dot" style="background:${COLORS[i]}"></span>${nice(m)}</h3>no data</div>`;
+    const t = s.think;
+    return `<div class="card"><h3><span class="dot" style="background:${COLORS[i]}"></span>${nice(m)}</h3>
+      <div class="big">${(100 * a.top1).toFixed(0)}%</div><div style="color:var(--muted);font-size:12px">of ${a.moves} moves predicted exactly (top choice = move played)</div>
+      <div class="kv"><span>In its top 3</span><span>${pct(a.top3)}</span>
+        <span>Avg probability given to the move played</span><span>${pct(a.avg_p)}</span>
+        <span>Log-loss (lower is better)</span><span>${a.log_loss}</span>
+        ${s.white ? `<span>White: exact / avg prob</span><span>${pct(s.white.top1)} / ${pct(s.white.avg_p)}</span>` : ""}
+        ${s.black ? `<span>Black: exact / avg prob</span><span>${pct(s.black.top1)} / ${pct(s.black.avg_p)}</span>` : ""}
+        ${t ? `<span>Think time, typical predicted / real</span><span>${secs(t.median_pred_s)} / ${secs(t.median_real_s)}</span>` : ""}
+      </div></div>`;
+  }).join("");
+  const own = d.models.filter(m => m !== "maia");
+  let h = `<tr><th>#</th>` + d.models.map(m => `<th>${nice(m)} expected</th>`).join("") +
+          `<th>Played</th><th>Real time</th>` + own.map(m => `<th>${nice(m)} time</th>`).join("") + `</tr>`;
+  for (const r of d.rows) {
+    const no = r.color === "white" ? `${r.move_no}.` : `${r.move_no}…`;
+    if (r.pending) {           // the move still to be played: what each model expects before it happens
+      h += `<tr class="next" data-fen="${r.fen}"><td>${no}<br><span class="nexttag">next</span></td>`;
+      for (const m of d.models) {
+        const c = r.models[m] || {};
+        h += `<td>${(c.tops || []).map(t => `<span class="chip">${t.san} ${pct(t.p)}${t.think_s != null ? ` · ${secs(t.think_s)}` : ""}</span>`).join("") || "—"}</td>`;
+      }
+      h += `<td class="p"><i>waiting…</i></td><td>${r.clock_left_s != null ? secs(r.clock_left_s) + " left" : "—"}</td>`;
+      for (const m of own) { const c = r.models[m] || {}; h += `<td>${c.expected_think_s != null ? "~" + secs(c.expected_think_s) : "—"}</td>`; }
+      h += `</tr>`;
+      continue;
+    }
+    h += `<tr class="${r.forced || r.opening ? "forced" : ""}" title="${r.opening ? "Opening: the own models were not trained on the first 3 moves, so it is left out of the totals" : r.forced ? "Only one legal move" : ""}" data-fen="${r.fen}"><td>${no}</td>`;
+    for (const m of d.models) {
+      const c = r.models[m] || {};
+      if (c.p == null) { h += `<td>—</td>`; continue; }
+      const tops = (c.tops || [{ uci: c.top_uci, san: c.top, p: c.top_p }]);
+      let cell = tops.map(t => `<span class="chip ${t.uci === r.uci ? "hit" : ""}">${t.san} ${pct(t.p)}</span>`).join("");
+      if (!tops.some(t => t.uci === r.uci)) cell += `<span class="chip miss">→ ${r.san} ${pct(c.p)} #${c.rank}</span>`;
+      h += `<td>${cell}</td>`;
+    }
+    const best = Math.min(...d.models.map(m => (r.models[m] || {}).rank || 99));
+    const pcls = best === 1 ? "hit" : best <= 3 ? "near" : "miss";
+    h += `<td class="p ${pcls}"><b>${r.san}</b></td><td>${secs(r.spent_s)}</td>`;
+    for (const m of own) { const c = r.models[m] || {}; h += `<td>${secs(c.think_s)}</td>`; }
+    h += `</tr>`;
+  }
+  $("tbl").innerHTML = h;
+  $("tbl").querySelectorAll("tr[data-fen]").forEach((tr, i) => tr.onclick = () => { follow = i === d.rows.length - 1; show(i); });
+  if (sel == null || follow || sel >= d.rows.length) sel = d.rows.length - 1;
+  show(sel);
+}
+
+// ---------- board ----------
+const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟︎" };
+let sel = null, follow = true, flipped = false;
+function parseFen(fen) {
+  const sq = {};
+  fen.split(" ")[0].split("/").forEach((row, i) => { let f = 0;
+    for (const ch of row) { if (/\d/.test(ch)) f += +ch; else { sq["abcdefgh"[f] + (8 - i)] = ch; f++; } } });
+  return sq;
+}
+function xy(s) { let f = s.charCodeAt(0) - 97, r = +s[1] - 1; if (flipped) { f = 7 - f; r = 7 - r; } return [f * 100 + 50, (7 - r) * 100 + 50]; }
+function arrow(u, color, w, shift, dash) {
+  let [x1, y1] = xy(u.slice(0, 2)), [x2, y2] = xy(u.slice(2, 4));
+  const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L, nx = -uy, ny = ux, head = Math.max(w * 2, 26);
+  x1 += nx * shift; y1 += ny * shift; x2 += nx * shift; y2 += ny * shift;
+  const ex = x2 - ux * head, ey = y2 - uy * head;
+  const pts = [[x1 + nx * w / 2, y1 + ny * w / 2], [ex + nx * w / 2, ey + ny * w / 2], [ex + nx * head * .6, ey + ny * head * .6], [x2, y2],
+               [ex - nx * head * .6, ey - ny * head * .6], [ex - nx * w / 2, ey - ny * w / 2], [x1 - nx * w / 2, y1 - ny * w / 2]];
+  return `<polygon points="${pts.map(p => p.map(v => v.toFixed(1)).join(",")).join(" ")}" fill="${color}" opacity=".78" ${dash ? 'stroke="#000" stroke-width="3" stroke-dasharray="10 6"' : ""}/>`;
+}
+function show(i) {
+  if (!current || !current.rows.length) return;
+  sel = Math.max(0, Math.min(i, current.rows.length - 1));
+  const r = current.rows[sel], pcs = parseFen(r.fen), b = $("board");
+  b.innerHTML = "";
+  for (let k = 0; k < 64; k++) {
+    let f = k % 8, rk = 7 - Math.floor(k / 8); if (flipped) { f = 7 - f; rk = 7 - rk; }
+    const name = "abcdefgh"[f] + (rk + 1), d = document.createElement("div");
+    d.className = "sq " + ((f + rk) % 2 ? "l" : "d");
+    const prev = sel > 0 ? current.rows[sel - 1].uci : null;
+    if (prev && (prev.slice(0, 2) === name || prev.slice(2, 4) === name)) d.classList.add("last");
+    const p = pcs[name];
+    if (p) d.insertAdjacentHTML("beforeend", `<span class="pc ${p === p.toUpperCase() ? "w" : "b"}">${GLYPH[p.toLowerCase()]}</span>`);
+    if (k % 8 === 0) d.insertAdjacentHTML("beforeend", `<span class="coord r">${rk + 1}</span>`);
+    if (k >= 56) d.insertAdjacentHTML("beforeend", `<span class="coord f">${"abcdefgh"[f]}</span>`);
+    b.appendChild(d);
+  }
+  // arrows: each model's top choice (its colour), the move played (black, dashed outline) on top
+  const tops = current.models.map((m, j) => ({ m, j, c: r.models[m] || {} })).filter(t => t.c.top_uci);
+  const groups = {};
+  tops.forEach(t => (groups[t.c.top_uci] = groups[t.c.top_uci] || []).push(t));
+  let svg = "";
+  for (const [u, g] of Object.entries(groups)) g.forEach((t, k) => svg += arrow(u, COLORS[t.j], 12 + 16 * Math.sqrt(t.c.top_p || 0), (k - (g.length - 1) / 2) * 15, false));
+  if (r.uci) svg += arrow(r.uci, "rgba(20,20,20,.55)", 10, 0, true);
+  $("arrows").innerHTML = svg;
+  const no = r.color === "white" ? `${r.move_no}.` : `${r.move_no}…`;
+  $("info").innerHTML = r.pending
+    ? `<b>${no} next move</b> (${r.color} to move${r.clock_left_s != null ? ", " + secs(r.clock_left_s) + " on the clock" : ""}) · the models' predictions before it is played` +
+      (follow ? " · following live" : "")
+    : `<b>${no} ${r.san}</b> played (${r.color} to move)` + (r.spent_s != null ? ` · took ${secs(r.spent_s)}` : "") +
+      ` · ply ${sel + 1} of ${current.rows.length}` + (follow && current.ongoing ? " · following live" : "");
+  $("keys").innerHTML = (r.pending ? "" : `<span><span class="dot" style="background:rgba(20,20,20,.6)"></span> played</span>`) +
+    current.models.map((m, j) => { const c = r.models[m] || {}; return `<span><span class="dot" style="background:${COLORS[j]}"></span> ${nice(m)}: ${c.top || "—"} ${c.top_p != null ? pct(c.top_p) : ""}</span>`; }).join("");
+  $("tbl").querySelectorAll("tr[data-fen]").forEach((tr, k) => tr.classList.toggle("sel", k === sel));
+  const tr = $("tbl").querySelectorAll("tr[data-fen]")[sel]; if (tr && !follow) tr.scrollIntoView({ block: "nearest" });
+}
+$("first").onclick = () => { follow = false; show(0); };
+$("prev").onclick = () => { follow = false; show(sel - 1); };
+$("next").onclick = () => { show(sel + 1); follow = current && sel === current.rows.length - 1; };
+$("last").onclick = () => { follow = true; current && show(current.rows.length - 1); };
+$("flip").onclick = () => { flipped = !flipped; show(sel); };
+$("open").onclick = () => current && window.open("/?fen=" + encodeURIComponent(current.rows[sel].fen), "_blank");
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.key === "ArrowLeft") $("prev").click(); else if (e.key === "ArrowRight") $("next").click();
+});
+
+$("go").onclick = () => { gameIndex = null; $("choose").innerHTML = ""; analyse(); };
+$("url").onkeydown = e => { if (e.key === "Enter") $("go").click(); };
+$("pool").onchange = () => current && analyse();
+$("live").onchange = () => { clearInterval(timer); if ($("live").checked) timer = setInterval(() => analyse(true), 15000); };
+const q = new URLSearchParams(location.search).get("url"); if (q) { $("url").value = q; analyse(); }
+</script>
+</body>
+</html>

@@ -94,6 +94,7 @@ class Maia3Predictor:
         self.url = url.rstrip("/")
         self.model = model
         self.last_error = None
+        self.extra: dict = {}                     # extra request fields (the own model takes a rating pool)
 
     @property
     def source(self):
@@ -105,7 +106,8 @@ class Maia3Predictor:
 
     def predict(self, board, rating=1500, opponent_rating=None, history=None, move_evals=None):
         body = json.dumps({"fen": board.fen(), "elo_self": rating, "elo_oppo": opponent_rating or rating,
-                           "moves": history or [m.uci() for m in board.move_stack], "model": self.model}).encode()
+                           "moves": history or [m.uci() for m in board.move_stack], "model": self.model,
+                           **self.extra}).encode()
         req = urllib.request.Request(self.url + "/policy", data=body, headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
@@ -121,6 +123,7 @@ class Maia3Predictor:
 
 
 DEFAULT_MAIA3_URL = "http://127.0.0.1:8766"
+RATING_POOL = os.environ.get("RATING_POOL", "fide")      # which scale the student ratings are on: fide | lichess
 DEFAULT_OWN_URL = "http://127.0.0.1:8767"
 
 
@@ -129,6 +132,8 @@ class OwnModelPredictor(Maia3Predictor):
 
     def __init__(self, url: str):
         super().__init__(url, "own")
+        # CircleChess students' ratings are FIDE ratings; RATING_POOL=lichess for online ratings
+        self.extra = {"pool": RATING_POOL}
         try:
             with urllib.request.urlopen(self.url + "/health", timeout=3) as r:
                 self.model_name = json.load(r).get("model", "own model")
@@ -170,6 +175,17 @@ def make_predictor():
         except Exception as e:  # noqa: BLE001  a bad weights file must not take the lab down
             base.last_error = f"custom model not loaded: {e}"
     return base
+
+
+def make_compare_predictor():
+    """A second human model shown next to the main one, for comparison only (never used for decisions).
+    With HUMAN_BASE=own this is Maia-3 when its service is running (COMPARE_MAIA=0 turns it off)."""
+    if os.environ.get("HUMAN_BASE", "maia") != "own" or os.environ.get("COMPARE_MAIA", "1") == "0":
+        return None
+    url = os.environ.get("MAIA3_URL") or DEFAULT_MAIA3_URL
+    if not _maia_alive(url):
+        return None
+    return Maia3Predictor(url, os.environ.get("MAIA3_MODEL", "23M"))
 
 
 def _active(path: str) -> bool:

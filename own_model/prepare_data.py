@@ -31,7 +31,7 @@ import chess  # noqa: E402
 import chess.pgn  # noqa: E402
 import numpy as np  # noqa: E402
 
-from own_model.encoding import HISTORY, META, encode, legal_indices  # noqa: E402
+from own_model.encoding import HISTORY, META, POOL_OF_SOURCE, POOLS, encode, legal_indices  # noqa: E402
 
 BANDS = [0, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400, 3400]
 MAX_LEGAL = 128
@@ -76,8 +76,18 @@ def game_chunks(paths: list[str], per_chunk: int = 500):
     """Yield lists of raw game texts, splitting on '[Event ' at the start of a line."""
     for path in paths:
         with open_text(path) as fh:
-            buf, cur = [], []
-            for line in fh:
+            buf, cur, truncated = [], [], False
+            lines = iter(fh)
+            while True:
+                try:
+                    line = next(lines)
+                except StopIteration:
+                    break
+                except Exception as e:  # noqa: BLE001  a partly downloaded .zst ends mid-frame
+                    print(f"{os.path.basename(path)}: stream ends early ({type(e).__name__}); "
+                          "using the games read so far", flush=True)
+                    truncated = True
+                    break
                 if line.startswith("[Event ") and cur:
                     buf.append("".join(cur))
                     cur = []
@@ -85,7 +95,7 @@ def game_chunks(paths: list[str], per_chunk: int = 500):
                         yield buf
                         buf = []
                 cur.append(line)
-            if cur:
+            if cur and not truncated:          # the last game of a cut-off file is incomplete: drop it
                 buf.append("".join(cur))
             if buf:
                 yield buf
@@ -118,6 +128,47 @@ def _time_control(tc: str) -> tuple[int | None, int | None]:
         return None, None
 
 
+STD_BASES = [180, 300, 600, 900, 1200, 1500, 1800, 2700, 3600, 4500, 5400, 6000, 7200]
+STD_INCS = [0, 1, 2, 3, 5, 10, 15, 20, 30, 60]
+
+
+def otb_clocks(after: list, base: int | None, inc: int | None, tc_known: bool):
+    """Clean %clk readings from over-the-board relays (Lichess broadcasts, --otb-clocks).
+    Returns (base, inc, after) with after = None when the relay's clocks are unusable.
+    * The first readings are often 0:00:00 (board clock not started yet): treated as missing.
+    * No TimeControl header: base = nearest standard value to the first readings; increment = the largest
+      clock gain between a player's consecutive moves (a fast move gains almost the whole increment).
+    * Broken relays: many zero readings later on, or a side's clock frozen at the same value."""
+    after = list(after)
+    for i in range(min(4, len(after))):
+        if after[i] is not None and after[i] <= 0:
+            after[i] = None
+    later = [a for a in after[4:] if a is not None]
+    if len(later) < 10:
+        return base, inc, None
+    if sum(1 for a in later if a <= 0) > 0.05 * len(later):
+        return base, inc, None
+    for side in (0, 1):
+        seq = [a for a in after[side::2] if a is not None]
+        same = sum(1 for x, y in zip(seq, seq[1:]) if x == y)
+        if len(seq) > 10 and same > 0.3 * (len(seq) - 1):
+            return base, inc, None
+    early = [a for a in after[:4] if a is not None]
+    if tc_known and base is not None and base < 120:
+        base *= 60                          # relay headers often give minutes: '90+30', '15+10', '3+2'
+    if tc_known and early and base is not None and max(early) > base + (inc or 0) + 120:
+        tc_known = False                    # header disagrees with the clocks: trust the clocks
+    if not tc_known:
+        if not early:
+            return base, inc, None
+        gains = [after[i] - after[i - 2] for i in range(2, len(after))
+                 if after[i] is not None and after[i - 2] is not None and 0 < after[i] - after[i - 2] < 120]
+        g = max(gains) if gains else 0
+        inc = min((x for x in STD_INCS if x >= g), default=STD_INCS[-1])
+        base = min(STD_BASES, key=lambda b: abs(b - (max(early) - inc)))
+    return base, inc, after
+
+
 def process(chunk: list[str]):
     """Worker: games -> {"train": {band: [(boards, meta)]}, "eval": {band: [(boards, meta, legal)]}}"""
     out = {"train": {}, "eval": {}, "games": 0}
@@ -135,7 +186,7 @@ def process(chunk: list[str]):
             we, be = int(h.get("WhiteElo", "")), int(h.get("BlackElo", ""))
         except ValueError:
             continue
-        if we <= 0 or be <= 0:
+        if not (100 <= we <= 3500 and 100 <= be <= 3500):   # relays sometimes carry junk ratings
             continue
         we, be = we + CFG.get("rating_offset", 0), be + CFG.get("rating_offset", 0)
         tc = h.get("TimeControl", "-")
@@ -155,6 +206,14 @@ def process(chunk: list[str]):
         base, inc = _time_control(tc)
         nodes = list(game.mainline())
         after = [n.clock() for n in nodes]           # %clk: mover's remaining time after each ply
+        otb = CFG.get("otb_clocks", False)
+        if otb:
+            base, inc, cleaned = otb_clocks(after, base, inc, tc_known=base is not None)
+            after = cleaned if cleaned is not None else [None] * len(nodes)
+            if base is not None and base < CFG["min_base"]:
+                continue
+            if cleaned is None:                      # unusable clocks: keep the moves, time unknown
+                base = inc = None
 
         def before(i):                               # mover's remaining time before ply i
             if i >= 2:
@@ -165,7 +224,10 @@ def process(chunk: list[str]):
             b, a = before(i), after[i]
             if b is None or a is None:
                 return None
-            return max(0.0, b - a + (inc or 0))
+            t = b - a + (inc or 0)
+            if otb and (t < 0 or t > 3600):          # time added at move 40 (FIDE), relay glitches: unknown
+                return None
+            return max(0.0, t)
         board = game.board()
         hist: list[chess.Board] = []
         for ply, node in enumerate(nodes):
@@ -176,7 +238,8 @@ def process(chunk: list[str]):
                 clk = before(ply)
                 clk_opp = after[ply - 1] if ply >= 1 else (float(base) if base is not None else None)
                 boards, meta = encode(board, hist, me, op, clk, r, move, ply, clock_oppo=clk_opp, base=base,
-                                      inc=inc, opp_spent=used(ply - 1) if ply >= 1 else None, spent=used(ply))
+                                      inc=inc, opp_spent=used(ply - 1) if ply >= 1 else None, spent=used(ply),
+                                      pool=CFG.get("pool", 0))
                 b = band_of(me)
                 if split == "train":
                     out["train"].setdefault(b, []).append((boards, meta))
@@ -237,6 +300,10 @@ def main():
     ap.add_argument("--bands", default="", help="rating band edges, e.g. 0,1800,2000,2200,2300,2400,2500,2600,2700,3400 "
                     "for strong-player data (positions are balanced across these bands)")
     ap.add_argument("--rated-only", action="store_true", help="keep only games whose Event says 'Rated' (Lichess)")
+    ap.add_argument("--otb-clocks", action="store_true", help="over-the-board relay clocks (Lichess broadcasts): "
+                    "infer missing time controls, drop broken clocks, mark move-40 time additions unknown")
+    ap.add_argument("--pool", choices=["lichess", "fide", "unknown"], default="",
+                    help="which rating scale these games use (default: from --tag: lichess -> lichess, gm/online/broadcast -> fide)")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     if args.bands:
@@ -251,7 +318,9 @@ def main():
     eval_w = [ShardWriter(args.out, f"eval_b{b}", args.shard_size, True, args.tag) for b in range(nb)]
     n_train, n_eval = [0] * nb, [0] * nb
     cfg = {"bands": list(BANDS), "min_base": args.min_base, "min_ply": args.min_ply, "every": args.every, "eval_share": args.eval_share,
-           "default_tc": args.default_tc, "rating_offset": args.rating_offset, "rated_only": args.rated_only}
+           "default_tc": args.default_tc, "rating_offset": args.rating_offset, "rated_only": args.rated_only,
+           "otb_clocks": args.otb_clocks,
+           "pool": POOLS[args.pool] if args.pool else POOL_OF_SOURCE.get(args.tag, POOLS["unknown"])}
     t0, games = time.time(), 0
     with mp.Pool(args.workers, initializer=_init, initargs=(cfg,)) as pool:
         files = expand_inputs(args.inputs)

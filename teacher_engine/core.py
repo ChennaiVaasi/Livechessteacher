@@ -8,7 +8,7 @@ import chess
 
 from . import features as F
 from .evaluator import Tablebase, expected_score, fmt_cp, make_evaluator, syzygy_path
-from .human import expertise_gap, human_metrics, make_predictor
+from .human import expertise_gap, human_metrics, make_compare_predictor, make_predictor
 import os
 
 
@@ -16,6 +16,7 @@ class Runtime:
     def __init__(self):
         self.evaluator = make_evaluator()
         self.predictor = make_predictor()
+        self.compare = make_compare_predictor()           # e.g. Maia-3 next to the own model, display only
         self.tablebase = Tablebase(syzygy_path())
 
     def status(self):
@@ -24,6 +25,7 @@ class Runtime:
             "human_model": self.predictor.name, "human_model_source": self.predictor.source,
             "tablebase": self.tablebase.available, "tablebase_max_pieces": self.tablebase.max_pieces,
             "human_model_error": getattr(self.predictor, "last_error", None),
+            "compare_model": self.compare.name if self.compare else None,
         }
 
 
@@ -77,12 +79,22 @@ def analyse(board: chess.Board, rating: int = 1500, opponent_rating: int | None 
     for band in bands or [1100, 1500, 1900, 2300]:
         band_dists[band] = r.predictor.predict(board, band, opponent_rating, hist, ev_map)
     best = evs[0]
+    pc = None
+    if r.compare is not None:                              # the comparison model: shown, never used to decide
+        try:
+            pc = r.compare.predict(board, rating, opponent_rating, hist, ev_map)
+            if getattr(r.compare, "last_error", None):
+                pc = None
+        except Exception:  # noqa: BLE001
+            pc = None
     candidates = []
     order = sorted(evs, key=lambda e: -probs.get(e["uci"], 0))
     for e in order:
         loss = metrics["loss_by_move"].get(e["uci"], 0)
         p = probs.get(e["uci"], 0)
         tag = classify_candidate(p, loss, e["uci"] == best["uci"])
+        if pc is not None:
+            e = {**e, "probability_compare": round(pc.get(e["uci"], 0.0), 4)}
         candidates.append({**e, "probability": round(p, 4), "loss": loss, "tag": tag,
                            "by_rating": {str(b): round(d.get(e["uci"], 0), 4) for b, d in band_dists.items()}})
     shown = candidates[:top]
@@ -105,7 +117,8 @@ def analyse(board: chess.Board, rating: int = 1500, opponent_rating: int | None 
                        "source": r.evaluator.name, "tablebase": tb},
         "human": {"rating": rating, "opponent_rating": opponent_rating or rating, "source": r.predictor.source,
                   "model": r.predictor.name, "metrics": {k: v for k, v in metrics.items() if k != "loss_by_move"},
-                  "expertise_gap": expertise_gap(band_dists), "bands": list(band_dists)},
+                  "expertise_gap": expertise_gap(band_dists), "bands": list(band_dists),
+                  "compare_model": r.compare.name if (r.compare and pc is not None) else None},
         "candidates": shown,
         "teaching_hint": teaching_hint(shown, best),
     }

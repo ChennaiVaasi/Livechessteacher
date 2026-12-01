@@ -38,10 +38,26 @@
     </div>
     <div id="palette" class="palette hidden"></div>
     <div class="fen-row">
-      <input id="fen" spellcheck="false" aria-label="FEN">
+      <textarea id="fen" rows="1" spellcheck="false" aria-label="FEN or PGN" placeholder="Paste a FEN or a PGN, then Load"></textarea>
       <button id="btn-load" class="primary">Load</button>
     </div>
     <div id="board-msg" class="muted small"></div>
+    <div id="game-nav" class="game-nav hidden">
+      <div class="row game-nav-bar">
+        <strong id="game-label"></strong>
+        <span class="spacer"></span>
+        <button id="gn-first" title="Start of the game">⏮</button>
+        <button id="gn-prev" title="Previous move (←)">◀</button>
+        <button id="gn-next" title="Next move (→)">▶</button>
+        <button id="gn-last" title="End of the game">⏭</button>
+        <button id="gn-close" title="Close the game">✕</button>
+      </div>
+      <div id="game-moves" class="game-moves"></div>
+    </div>
+    <details id="saved-box" class="saved-box">
+      <summary>Saved positions and games <span id="saved-count" class="muted small"></span></summary>
+      <div id="saved-list"></div>
+    </details>
   </section>
 
   <!-- ======================= tool column ======================= -->
@@ -51,14 +67,19 @@
       <h2>Live teacher test bench</h2>
       <p class="muted">Set up a position, open the teacher panel, then play the student's answer on the board. Everything here comes from the <code>/live/*</code> API that other apps will call (<a href="/docs#/live%20teacher" target="_blank">API docs</a>).</p>
       <div class="row">
-        <label>Student rating<input type="number" id="lv-rating" value="1400" min="600" max="2800" step="100"></label>
+        <label>Student rating (FIDE)<input type="number" id="lv-rating" value="1400" min="600" max="2800" step="100"></label>
         <label>Time control<select id="lv-base"><option value="180">3 min</option><option value="600" selected>10 min</option><option value="1800">30 min</option><option value="5400">90 min</option></select></label>
         <button class="primary" id="btn-lv-panel">Open teacher panel</button>
         <button id="btn-lv-prepare" title="Compute and cache this position's panel and hints in the background">Prepare position</button>
+        <button id="btn-lv-tutor" title="Open this position in the student's self tutor, in another window">Open in self tutor ↗</button>
+        <button id="btn-lv-calc" title="Position A to B: play a calculated line on the board, then check where it breaks and whether B is a good place to stop">Calculate a line</button>
         <label class="toggle" title="Refresh the panel whenever the board changes (a move from the question position is judged as the student's answer)"><input type="checkbox" id="lv-follow" checked> Follow the board</label>
+        <label class="toggle" title="When the student is unlikely to find the best move, show a question (then a hint) after a while"><input type="checkbox" id="lv-nudge-auto" checked> Nudge automatically</label>
       </div>
       <div id="lv-status" class="small muted"></div>
+      <div id="lv-nudge"></div>
       <div id="lv-panel"></div>
+      <div id="lv-calc"></div>
       <div id="lv-hints"></div>
       <div id="lv-answer"></div>
       <fieldset id="lv-class-box" class="hidden"><legend>Class answers</legend>
@@ -129,7 +150,14 @@
     </div>
 
     <div class="panel hidden" id="p-compose">
-      <h2>Composition engine</h2>
+      <h2>Compose by ideas</h2>
+      <p class="muted">The ideas in the board position (the engine's best move and what players at the rating want to play), each shown where it works and where it fails, one natural move different. Stockfish judges; the human model ranks the pairs (ones players cannot tell apart by feel first).</p>
+      <div class="row">
+        <label>Rating<input type="number" id="ci-rating" value="1400" min="600" max="2800" step="100"></label>
+        <button class="primary" id="btn-compose-ideas">Compose by ideas</button>
+      </div>
+      <div id="compose-ideas-out"></div>
+      <details class="live-details"><summary>Older mutation-based modes</summary>
       <p class="muted">Engine C. Constrained beam search over mutations, verified by the evaluator.</p>
       <label>Teaching objective<textarea id="cmp-objective" rows="2">Teach when not to advance a central pawn</textarea></label>
       <div class="row">
@@ -161,6 +189,7 @@
       </div>
       <button class="primary" id="btn-compose">Compose</button>
       <div id="compose-out"></div>
+      </details>
     </div>
 
     <div class="panel hidden" id="p-review">
@@ -226,8 +255,10 @@
   </section>
 </main>
 <div id="toast" class="toast hidden"></div>
+<script src="/static/common.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/position.js"></script>
 <script src="/static/live.js"></script>
+<script src="/static/library.js"></script>
 </body>
 </html>
