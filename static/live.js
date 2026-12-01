@@ -43,6 +43,122 @@
     $("#lv-status").textContent = `Showing the line up to ${pv.slice(0, n + 1).join(" ")}. Back goes one move back; the panel stays on the question.`;
   }
 
+  // ------------------------------------------------------------------ demonstration lines (the panel stays on the question)
+  const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  let demoToken = 0;
+  async function demoLine(line, kind) {               // line: {start, steps, side} from /v1/board/lines
+    const me = ++demoToken;
+    L.demo = true;
+    setPosition(line.start, { overlays: {} });
+    for (const st of line.steps) {
+      await sleep(line.steps.length > 1 ? 650 : 150);
+      if (me !== demoToken) return;                   // another line was started meanwhile
+      setPosition(st.fen, { overlays: { arrows: [uciArrow(st.uci, kind || (line.side === "them" ? "bad" : "move"))] } });
+    }
+    $("#lv-status").textContent = "Showing a line. The panel stays on the question: use “Back to the question” to return.";
+  }
+  function backToQuestion(q) {
+    demoToken++; L.demo = false; L.explore = false;
+    setPosition(q || L.fen, { overlays: {} });
+  }
+  async function linesFor(fens, lines) {              // for each line, the position where it is legal in full
+    const tries = await Promise.all(fens.map((fen) => api("/v1/board/lines", { fen, lines })));
+    return lines.map((sans, i) => {
+      let best = null;
+      for (const t of tries) {
+        const l = t.lines[i];
+        if (l && (!best || l.steps.length > best.steps.length)) best = l;
+        if (best && best.steps.length === sans.length) break;
+      }
+      return best;
+    });
+  }
+
+  // moves and squares written in the panel's text: hover to see them, click to play them on the board
+  const MV = "(?:O-O-O|O-O|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?)";
+  const NUM = String.raw`(?:\d+\.(?:\.\.)?\s*)?`;
+  const SEQ_RE = new RegExp(String.raw`(?<![\w-])(` + NUM + MV + String.raw`(?:\s+` + NUM + MV + String.raw`)*)(?![\w])`, "g");
+  const placement = (fen) => (fen || "").split(" ")[0];
+  async function linkMoves(root, fens) {
+    if (!root) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => (n.parentElement.closest("button, a, table, summary, .mv-link, .sq-link, .spinner, .live-timer")
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    const moves = [];
+    for (const node of nodes) {
+      const text = node.nodeValue;
+      const frag = document.createDocumentFragment();
+      let last = 0, prevSquare = false, any = false;
+      for (const m of text.matchAll(SEQ_RE)) {
+        const tok = m[1], at = m.index;
+        const lead = text.slice(Math.max(0, at - 5), at);
+        const square = /^[a-h][1-8]$/.test(tok) && (/\bon $/.test(lead) || (prevSquare && /(, |and )$/.test(lead)));
+        frag.append(text.slice(last, at));
+        const span = document.createElement("span");
+        span.textContent = tok;
+        if (square) { span.className = "sq-link"; span.dataset.sq = tok; prevSquare = true; }
+        else { span.className = "mv-link"; moves.push({ span, sans: tok.replace(/\d+\.(\.\.)?\s*/g, "").trim().split(/\s+/) }); prevSquare = false; }
+        frag.append(span);
+        last = at + tok.length; any = true;
+      }
+      if (!any) continue;
+      frag.append(text.slice(last));
+      node.replaceWith(frag);
+    }
+    let saved = null;
+    const hover = (o) => { saved = state.overlays; setOverlays({ ...state.overlays, ...o }); };
+    const unhover = () => { if (saved) { setOverlays(saved); saved = null; } };
+    root.querySelectorAll(".sq-link").forEach((sp) => { sp.onmouseenter = () => hover({ highlight: [sp.dataset.sq] }); sp.onmouseleave = unhover; });
+    if (!moves.length) return;
+    const lines = await linesFor(fens, moves.map((x) => x.sans));
+    moves.forEach(({ span }, i) => {
+      const line = lines[i];
+      if (!line) { span.className = ""; return; }     // not a move in these positions: plain text
+      span.title = line.steps.length > 1 ? "Click to play this line on the board" : "Click to show this move on the board";
+      span.classList.add(line.side === "them" ? "them" : "us");
+      span.onmouseenter = () => {
+        if (placement(state.fen) !== placement(line.start)) return;
+        hover({ arrows: [...(state.overlays.arrows || []), uciArrow(line.steps[0].uci, line.side === "them" ? "bad" : "move")] });
+      };
+      span.onmouseleave = unhover;
+      span.onclick = () => { saved = null; demoLine(line).catch((e) => toast(e.message)); };
+    });
+  }
+
+  // after a wrong move: the opponent's answer, played on until its point is clear
+  async function showConsequence(q, after, uci, rt, box) {
+    const c = await api("/live/consequence", { fen: q, rating: rt, move: uci });
+    const [line] = c.line.length ? await linesFor([after], [c.line]) : [null];
+    box.innerHTML = `<div class="live-card bad-card">
+      ${c.label ? `<div class="tag-line">${esc(c.label)}</div>` : ""}
+      <p><strong>What happens:</strong> ${esc(c.message)}</p>
+      <div class="row">${line ? `<button data-replay>Play it again</button>` : ""}<button data-backq>Back to the question</button></div></div>`;
+    box.querySelector("[data-backq]").onclick = () => backToQuestion(q);
+    if (line) {
+      box.querySelector("[data-replay]").onclick = () => demoLine({ ...line, side: "them" }, "bad");
+      demoLine({ ...line, side: "them" }, "bad");
+    }
+    linkMoves(box, [after, q]).catch(() => {});
+  }
+
+  // after a good move (or the best move): the opponent's best defences, each played until its point is clear
+  async function showDefences(q, move, rt, box) {
+    const d = await api("/live/defences", { fen: q, rating: rt, move });
+    if (!d.defences.length) { box.innerHTML = `<div class="live-card"><p>${esc(d.message)}</p></div>`; return; }
+    const lines = await linesFor([d.after], d.defences.map((x) => x.line));
+    box.innerHTML = `<div class="live-card">
+      <h3>After ${esc(d.move)}: the defences</h3>
+      ${d.defences.map((x, i) => `<p><strong>${esc(x.defence)}</strong>, ${esc(x.tag)}${x.chosen_by == null ? "" : ` <span class="small muted">(${pct(x.chosen_by)} of players at ${rt} choose it)</span>`}:
+        ${esc(x.line.join(" "))}, ${esc(x.point)}. ${lines[i] ? `<button data-dline="${i}">Play it</button>` : ""}</p>`).join("")}
+      <div class="row"><button data-backq>Back to the question</button></div></div>`;
+    box.querySelectorAll("[data-dline]").forEach((b) => b.onclick = () => demoLine({ ...lines[+b.dataset.dline], side: "them" }));
+    box.querySelector("[data-backq]").onclick = () => backToQuestion(q);
+    if (lines[0]) demoLine({ ...lines[0], side: "them" });     // the best defence, played out
+  }
+
   function startTimer() {
     clearInterval(L.timer);
     L.t0 = Date.now();
@@ -96,7 +212,8 @@
           <h3>Teacher only</h3>
           <dl class="kv">
             <dt>Who is better</dt><dd>${esc(evalWords(ev.display_white))} · best move <strong>${answerMv(ev.best_move, ev.best_uci)}</strong>
-              ${ev.depth === "full" ? "" : `<span class="small muted">checking…</span>`}</dd>
+              ${ev.depth === "full" ? "" : `<span class="small muted">checking…</span>`}
+              <button data-best-defence class="small">Best defence after ${esc(ev.best_move)}</button></dd>
             ${ev.equally_good && ev.equally_good.length ? `<dt>Equally good</dt><dd>${ev.equally_good.map((m) => answerMv(m)).join(", ")} <span class="small muted">(as good as the best move: accept these too)</span></dd>` : ""}
             <dt>Main line</dt><dd class="small">${(ev.pv || []).map((m, i) => mv(m, `data-line="${i}"`)).join(" ")}</dd>
             <dt>Chance to find it</dt><dd>${pct(full ? full.p_find_best : f.p_find_best)} of players at ${L.rating}</dd>
@@ -147,6 +264,11 @@
     document.querySelectorAll("#lv-panel [data-back-question]").forEach((b) => b.addEventListener("click", () => {
       L.explore = false; setPosition(L.fen);
     }));
+    document.querySelectorAll("#lv-panel [data-best-defence]").forEach((b) => b.addEventListener("click", () => {
+      $("#lv-answer").innerHTML = `<div class="live-card"><p class="muted"><span class="spinner"></span>Finding the defences…</p></div>`;
+      showDefences(L.fen, L.ev.best_uci, L.rating, $("#lv-answer")).catch((e) => { $("#lv-answer").innerHTML = `<div class="flag">${esc(e.message)}</div>`; });
+    }));
+    linkMoves($("#lv-panel"), [L.fen]).catch(() => {});
     document.querySelectorAll("#lv-panel [data-line]").forEach((a) =>
       a.addEventListener("click", () => playLine(+a.dataset.line).catch((e) => toast(e.message))));
     renderHints();
@@ -166,6 +288,7 @@
         <button id="lv-nudge-hide">Hide</button></div></div>`;
     $("#lv-nudge-next").onclick = () => { if (L.nudgeShown < plan.steps.length) { L.nudgeShown++; renderNudge(); } };
     $("#lv-nudge-hide").onclick = () => { $("#lv-nudge").innerHTML = ""; };
+    linkMoves($("#lv-nudge"), [L.fen]).catch(() => {});
     $("#lv-nudge").querySelectorAll("[data-pass]").forEach((b) => b.onclick = () => { L.explore = true; setPosition(b.dataset.pass); });
     $("#lv-nudge").querySelectorAll("[data-back-question]").forEach((b) => b.onclick = () => { L.explore = false; setPosition(L.fen); });
   }
@@ -215,11 +338,21 @@
       <div class="live-card">
         <h3>Hint ladder</h3>
         <div class="row">${[1, 2, 3, 4].map((n) => `<button data-hint="${n}" ${!hints || n > L.shown + 1 ? "disabled" : ""}
-          class="${n <= L.shown ? "used" : ""}">${["Goal", "Element", "Area", "Move"][n - 1]} (${n})</button>`).join("")}</div>
+          class="${n <= L.shown ? "used" : ""}">${["Goal", "Element", "Area", "Move"][n - 1]} (${n})</button>`).join("")}
+          <button id="lv-heat" title="Shade the area where the action is, without showing the move">Where to look (heat map)</button></div>
+        ${L.heatMsg ? `<p class="small">${esc(L.heatMsg)}</p>` : ""}
         ${!hints ? `<p class="small muted"><span class="spinner"></span>Preparing hints…</p>` : ""}
         ${L.shown ? `<p class="small muted">What the student sees:</p><ol class="hint-list">${hints.slice(0, L.shown).map((h) =>
           `<li>${esc(h.text)} <span class="small muted">· evidence: ${esc(h.evidence)}</span></li>`).join("")}</ol>` : ""}
       </div>`;
+    $("#lv-heat").onclick = () => busy($("#lv-heat"), null, async () => {
+      const fen = L.fen, h = await api("/live/heat", { fen });
+      if (fen !== L.fen) return;
+      L.heatMsg = `What the student sees: ${h.message}`;
+      if (state.fen !== fen) backToQuestion(fen);
+      setOverlays({ heat: h.heat });
+      renderHints();
+    });
     document.querySelectorAll("#lv-hints [data-hint]").forEach((b) => b.addEventListener("click", async () => {
       const n = +b.dataset.hint;
       const h = await api("/live/hint", body({ level: n }));
@@ -231,9 +364,9 @@
   }
 
   async function openPanel(opts = {}) {
-    L.cameFrom = opts.cameFrom || null; L.explore = false;        // the move that led here, when the panel moved on after a move
+    L.cameFrom = opts.cameFrom || null; L.explore = false; L.demo = false; demoToken++;        // the move that led here, when the panel moved on after a move
     L.fen = state.fen; L.rating = rating(); L.base = base();
-    L.fast = null; L.full = null; L.hints = null; L.shown = 0; L.lineFens = null;
+    L.fast = null; L.full = null; L.hints = null; L.shown = 0; L.lineFens = null; L.heatMsg = null;
     if (!opts.keepAnswer) $("#lv-answer").innerHTML = "";
     $("#lv-class-out").innerHTML = "";
     $("#lv-panel").innerHTML = `<p class="muted"><span class="spinner"></span>Opening the panel…</p>`;
@@ -262,6 +395,7 @@
   let followTimer = null;
   window.onPositionChange = (fen) => {
     if (L.calc) { syncCalc(fen); return; }
+    if (L.demo) return;                              // a demonstration line: the panel stays on the question
     if (L.explore) { if (fen === L.fen) L.explore = false; return; }          // recording a line: the board shows the line, not a new question
     if (!$("#lv-follow").checked || !L.fen || fen === L.fen) return;
     if (L.lineFens && L.lineFens.has(fen)) return;    // stepping through the engine line: stay on the question
@@ -294,7 +428,8 @@
           <p class="small muted">Took ${seconds ? fmtS(seconds) : "—"} with ${r.hints_used} hint(s) · chosen by ${pct(r.chosen_by_at_rating)} at ${qRating}</p>
           <div class="row">
             <button id="lv-back">Back to the question</button>
-            ${allow && allow.refutation_uci_first ? `<button id="lv-refute">Show the refutation</button>` : ""}
+            ${!good ? `<button id="lv-refute">Show what happens</button>` : ""}
+            ${good ? `<button id="lv-defence">Best defence after ${esc(r.move)}</button>` : ""}
             ${focus ? `<button id="lv-contrast">Contrast: when ${esc(focus.san)} works and when not</button>` : ""}
           </div>
           <div id="lv-extra"></div>
@@ -304,7 +439,9 @@
       $("#lv-answer").insertAdjacentHTML("beforeend", `<p class="small muted">${follow
         ? "The panel now shows the position after this move: the next move played is judged the same way."
         : "Turn on “Follow the board” to judge every move as the game goes on."}</p>`);
-      if ($("#lv-refute")) $("#lv-refute").onclick = () => setOverlays({ arrows: [uciArrow(allow.refutation_uci_first, "bad")] });
+      if ($("#lv-refute")) $("#lv-refute").onclick = () => busy($("#lv-refute"), $("#lv-extra"), () => showConsequence(q, after, uci, qRating, $("#lv-extra")));
+      if ($("#lv-defence")) $("#lv-defence").onclick = () => busy($("#lv-defence"), $("#lv-extra"), () => showDefences(q, uci, qRating, $("#lv-extra")));
+      linkMoves($("#lv-answer"), [q, after]).catch(() => {});
       if ($("#lv-contrast")) $("#lv-contrast").onclick = () => busy($("#lv-contrast"), $("#lv-extra"), async () => {
         const c = await api("/live/contrast", { fen: focus.fen, move: focus.uci, rating: qRating });
         $("#lv-extra").innerHTML = ideaCard(c, focus.fen);

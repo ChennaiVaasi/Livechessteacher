@@ -82,6 +82,12 @@ def solution(body: SessionIn):
     return _call(S.solution, body.session)
 
 
+@router.post("/tutor/defences")
+def defences(body: SessionIn):
+    """After solving: the opponent's best defences against the solution, each played until its point is clear."""
+    return _call(S.defences, body.session)
+
+
 @router.post("/tutor/heat")
 def heat(body: SessionIn):
     return _call(S.heat, body.session)

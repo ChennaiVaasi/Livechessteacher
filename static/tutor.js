@@ -240,6 +240,8 @@
     setActions(false);
     say(`<strong>${esc(a.message)}</strong>${a.also_good && a.also_good.length ? ` <span class="small muted">(${esc(a.also_good.join(", "))} would also have been fine.)</span>` : ""}`, `tutor ${cls}`);
     if (a.idea && a.idea.line.length > 1) playIdea(a.idea);   // the whole idea, until its point is clear
+    const dq = say(`<div class="btns"><button data-defence>What is the best defence?</button></div>`, "tutor", null);
+    dq.querySelector("[data-defence]").onclick = (e) => { e.target.disabled = true; showDefences(); };
     if (a.explanation && a.explanation.length) {
       say(`<div class="tag-line">Why</div>${a.explanation.map((p) => `<h4>${esc(p.title)}</h4><p>${esc(p.text)}</p>`).join("")}
         ${a.lesson && a.lesson.length ? `<p class="small muted">Ways of thinking that helped here: ${esc(a.lesson.join(" · "))}</p>` : ""}`, "tutor lesson");
@@ -263,6 +265,25 @@
       };
       d.querySelector("[data-again]").onclick = () => start(T.question);
     }
+  }
+
+  async function showDefences() {
+    const wait = thinking();
+    let d;
+    try { d = await api("/v1/tutor/defences", { session: T.session }); }
+    catch (e) { wait.remove(); say(esc(e.message), "tutor bad"); return; }
+    wait.remove();
+    if (!d.defences.length) { say(esc(d.message), "tutor"); return; }
+    const pctTxt = (x) => (x == null ? "" : ` <span class="small muted">(${Math.round(x * 100)}% of players choose it)</span>`);
+    const msg = say(`<div class="tag-line">After ${esc(d.move)}: the defences</div>
+      ${d.defences.map((x, i) => `<p><strong>${esc(x.defence)}</strong>, ${esc(x.tag)}${pctTxt(x.chosen_by)}:
+        ${esc(x.line.join(" "))}, ${esc(x.point)}. <button data-dline="${i}">Play it</button></p>`).join("")}`, "tutor lesson", d.after);
+    const res = await api("/v1/board/lines", { fen: d.after, lines: d.defences.map((x) => x.line) });
+    msg.querySelectorAll("[data-dline]").forEach((b) => b.onclick = () => {
+      const line = res.lines[+b.dataset.dline];
+      if (line) playLine({ ...line, side: "them" });
+    });
+    if (res.lines[0]) playLine({ ...res.lines[0], side: "them" });       // the best defence, played out
   }
 
   async function playIdea(idea) {

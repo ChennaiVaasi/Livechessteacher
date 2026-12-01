@@ -473,6 +473,42 @@ class LiveContrast(BaseModel):
     rating: int = 1400
 
 
+class LiveLine(BaseModel):
+    fen: str
+    rating: int = 1400
+    move: str | None = None
+
+
+@app.post("/live/consequence", tags=["live teacher"])
+def live_consequence(body: LiveLine):
+    """A wrong move: the opponent's answer, played until its point is clear, and the consequence in words."""
+    from tutor_engine import sessions
+    if not body.move:
+        raise HTTPException(400, "move is required")
+    try:
+        return sessions.consequence(body.fen, body.rating, body.move)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/live/defences", tags=["live teacher"])
+def live_defences(body: LiveLine):
+    """The opponent's best defences after a move (default: the best move), each played until its point is clear,
+    plus the reply most players choose. The teacher's view: no answer lock."""
+    from tutor_engine import sessions
+    try:
+        return sessions.defences_after(body.fen, body.rating, body.move)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/live/heat", tags=["live teacher"])
+def live_heat(body: LiveLine):
+    """'Show me where to look': a heat map over the area where the action is (a region, not the move)."""
+    from tutor_engine import sessions
+    return sessions.heat_map(body.fen)
+
+
 @app.post("/live/contrast", tags=["live teacher"])
 def live_contrast(body: LiveContrast):
     """The same position with one of the opponent's units placed differently, so that `move` changes value

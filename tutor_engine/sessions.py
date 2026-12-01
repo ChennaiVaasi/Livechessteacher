@@ -94,13 +94,21 @@ def opening_question(frameworks: list[dict]) -> str | None:
 
 
 def heat(sid: str) -> dict:
-    """'Show me where to look': a heat map over the area where the action is (the squares the best line uses and
-    their neighbours), spread out so it points to a region, not to one move. Counts as a hint."""
+    """'Show me where to look' in a session (counts as a hint)."""
     s = _load(sid)
-    board = chess.Board(s["fen"])
+    return heat_map(s["fen"], s["data"]["pv"])
+
+
+def heat_map(fen: str, pv: list[str] | None = None) -> dict:
+    """A heat map over the area where the action is (the squares the best line uses and their neighbours), spread
+    out so it points to a region, not to one move."""
+    board = chess.Board(fen)
+    if pv is None:
+        rep = live.move_evals(board)[0] if not board.is_game_over() else None
+        pv = [rep["san"], *rep.get("pv", [])[1:4]] if rep else []
     weights = [0.0] * 64
     b = board.copy(stack=False)
-    for k, san in enumerate(s["data"]["pv"][:4]):
+    for k, san in enumerate(pv[:4]):
         try:
             m = b.parse_san(san)
         except ValueError:
@@ -114,7 +122,6 @@ def heat(sid: str) -> dict:
         b.push(m)
     top = max(weights) or 1.0
     heatmap = [round(4 * x / top, 2) if x / top >= 0.2 else 0 for x in weights]
-    _save(sid, nudge=s["nudge"])                     # no state change; the hint is free to repeat
     return {"heat": heatmap, "message": "The action is in the highlighted area. Which of your pieces can do something there?"}
 
 
@@ -221,12 +228,17 @@ def _consequence(board: chess.Board, played: chess.Move, best_es: float) -> dict
 
 
 def why_not(sid: str, move_: str) -> dict:
-    """After a wrong move: what the opponent does now, played until its point is visible (a line for the board),
-    and the consequence in words. Never the best move."""
-    from teacher_engine.evaluator import expected_score
+    """After a wrong move in a session: what the opponent does now (never the best move)."""
     s = _load(sid)
-    r = live.respond(s["fen"], s["rating"], move_)
-    board = chess.Board(s["fen"])
+    return consequence(s["fen"], s["rating"], move_)
+
+
+def consequence(fen: str, rating: int, move_: str) -> dict:
+    """What a wrong move allows: the opponent's answer, played until its point is visible (a line for the board),
+    and the consequence in words."""
+    from teacher_engine.evaluator import expected_score
+    r = live.respond(fen, rating, move_)
+    board = chess.Board(fen)
     played = board.parse_san(r["move"])
     me, opp = NAMES[board.turn], NAMES[not board.turn]
     best_es = expected_score(live.move_evals(board)[0]["cp"])
@@ -265,6 +277,12 @@ def solution(sid: str) -> dict:
     _record(s, "shown the answer", s["attempts"], None)
     return {"move": s["data"]["best_san"], "uci": s["data"]["best_uci"],
             "message": f"The best move is {s['data']['best_san']}.", **_finished(s, s["data"]["best_san"])}
+
+
+def _lower_first(words: str) -> str:
+    """'The position is equal.' -> 'the position is equal'; names keep their capital ('White is winning')."""
+    words = words.rstrip(".")
+    return words if words.split(" ")[0] in ("White", "Black") else words[0].lower() + words[1:]
 
 
 def _clarity(board: chess.Board, first: chess.Move) -> dict:
@@ -311,7 +329,7 @@ def _clarity(board: chess.Board, first: chess.Move) -> dict:
         cp, _ = live.rt().evaluator.evaluate(bb)
         cp_white = cp if bb.turn else -cp
         words = eval_words(cp_white)
-        return {"line": sans[:4], "point": "and then: " + words[0].lower() + words[1:].rstrip(".")}
+        return {"line": sans[:4], "point": "and then: " + _lower_first(words)}
     final = gains[-1]
     # cut where the gain is (nearly) complete and the next move is not a capture that changes it again
     cut = len(sans)
@@ -335,7 +353,7 @@ def _clarity(board: chess.Board, first: chess.Move) -> dict:
         else:
             cp, _ = live.rt().evaluator.evaluate(bb)
             cp_white = cp if bb.turn else -cp
-            point = "and then: " + eval_words(cp_white)[0].lower() + eval_words(cp_white)[1:].rstrip(".")
+            point = "and then: " + _lower_first(eval_words(cp_white))
     return {"line": sans[:cut], "point": point}
 
 
@@ -504,3 +522,65 @@ def walk_reveal(wid: str, index: int) -> dict:
         verdict = (f"In the game, {st['side']} played {played}, which was {how_much_worse(loss)} than {best}."
                    if loss > 0.03 else f"In the game, {st['side']} played {played}: also a good move ({best} was best).")
     return {"played": played, "best": best, "message": verdict, "comment": st.get("_comment")}
+
+
+# ============================================================================ after solving: the best defence
+def defences(sid: str, k: int = 3) -> dict:
+    """Once the position is solved (or the answer shown): the opponent's best defences against the solution, and how
+    each one is met - played until the point is clear. Also the reply most players would choose, if different."""
+    s = _load(sid)
+    if not (s["solved"] or s["revealed"]):
+        raise ValueError("find the move first: the defences come after the solution")
+    return defences_after(s["fen"], s["rating"], s["data"]["best_uci"], k)
+
+
+def defences_after(fen: str, rating: int, move_: str | None = None, k: int = 3) -> dict:
+    """The opponent's best defences after `move_` (UCI or SAN; default: the best move), each played until the point
+    is clear, plus the reply most players at this rating would choose."""
+    board = chess.Board(fen)
+    if move_ is None:
+        sol = chess.Move.from_uci(live.move_evals(board)[0]["uci"])
+    else:
+        try:
+            sol = chess.Move.from_uci(move_)
+            if sol not in board.legal_moves:
+                raise ValueError
+        except ValueError:
+            sol = board.parse_san(move_)
+    me, opp = NAMES[board.turn], NAMES[not board.turn]
+    after = board.copy(stack=False)
+    after.push(sol)
+    if after.is_game_over():
+        return {"after": after.fen(), "move": board.san(sol), "defences": [],
+                "message": "There is no defence: the game is over."}
+    evs = live.move_evals(after)
+    probs = {}
+    try:
+        probs = live.rt().predictor.predict(after, rating)
+    except Exception:  # noqa: BLE001
+        pass
+    picked = evs[:k]
+    popular = max(probs, key=probs.get) if probs else None
+    if popular and popular not in [e["uci"] for e in picked]:
+        pe = next((e for e in evs if e["uci"] == popular), None)
+        if pe:
+            picked.append(pe)
+    out = []
+    for i, e in enumerate(picked):
+        m = chess.Move.from_uci(e["uci"])
+        b2 = after.copy(stack=False)
+        b2.push(m)
+        if b2.is_game_over():
+            line, point = [e["san"]], ("and it is over" if not b2.is_checkmate() else "and it is mate")
+        else:
+            rep = live.move_evals(b2)[0]
+            c = _clarity(b2, chess.Move.from_uci(rep["uci"]))
+            line, point = [e["san"], *c["line"]], c["point"]
+        tag = ("the best defence" if i == 0 else "the move most players choose" if e["uci"] == popular and i >= k
+               else "another try")
+        out.append({"defence": e["san"], "uci": e["uci"], "tag": tag, "line": line, "point": point,
+                    "chosen_by": round(probs.get(e["uci"], 0.0), 3) if probs else None})
+    best = out[0] if out else None
+    msg = (f"{opp}'s best defence after {board.san(sol)} is {best['defence']}: {' '.join(best['line'])}, {best['point']}."
+           if best else "")
+    return {"after": after.fen(), "move": board.san(sol), "defences": out, "message": msg}
