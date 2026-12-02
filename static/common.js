@@ -15,7 +15,12 @@ async function api(path, body) {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || data.error || res.statusText);
+  if (!res.ok) {
+    let d = data.detail || data.error || res.statusText;
+    if (Array.isArray(d)) d = d.map((x) => x.msg || JSON.stringify(x)).join("; ");   // a validation error
+    else if (typeof d === "object") d = JSON.stringify(d);
+    throw new Error(d);
+  }
   return data;
 }
 function toast(msg) {

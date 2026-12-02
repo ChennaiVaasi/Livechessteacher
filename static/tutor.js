@@ -35,7 +35,14 @@
     catch (e) { if (parseFen(T.fen)[sq]) T.selected = sq; render(); return; }
     const before = T.fen;
     show(r.fen, [[from, sq, "move"]]);
-    if (before === T.question && !T.done && !T.exploring) answer(r);
+    if (before === T.question && !T.done && !T.exploring) {
+      if (!T.session) {                                 // the position is still being prepared: not an answer yet
+        show(before);
+        say("One moment: the position is still being prepared. Play your move when the first question appears.", "tutor hint", null);
+        return;
+      }
+      answer(r);
+    }
   });
   $("#t-flip").onclick = () => { T.flipped = !T.flipped; render(); };
   $("#t-back-q").onclick = () => { T.exploring = false; T.playing = (T.playing || 0) + 1; show(T.question); };
@@ -509,7 +516,8 @@
 
   const q = new URLSearchParams(location.search);
   if (q.get("rating")) $("#t-rating").value = q.get("rating");
-  if (q.get("fen")) start(q.get("fen"));
+  if (q.get("course")) start(null, { course: { course: q.get("course"), module: q.get("module"), index: +q.get("index") || 0 } });
+  else if (q.get("fen")) start(q.get("fen"));
   else {
     show(START);
     say(`<strong>Welcome!</strong> Choose a course above and press <em>Practise this module</em>, or set up your own position or game below the board.`, "tutor", null);

@@ -18,6 +18,7 @@
 
   async function loadPgn(pgn, { remember = true, label = "" } = {}) {
     const g = await api("/pgn/parse", { pgn });
+    G.course = null;                                  // set again by the caller for a course position
     G.game = { label: label || g.label, start: g.start_fen, moves: g.moves };
     $("#game-nav").classList.remove("hidden");
     $("#game-label").textContent = G.game.label;
@@ -66,7 +67,7 @@
     if (c) c.scrollIntoView({ block: "nearest" });
   }
 
-  function closeGame() { G.game = null; $("#game-nav").classList.add("hidden"); }
+  function closeGame() { G.game = null; G.course = null; $("#game-nav").classList.add("hidden"); }
 
   $("#gn-first").onclick = () => goTo(0);
   $("#gn-prev").onclick = () => goTo(Math.max(0, ply() - 1));
@@ -121,11 +122,22 @@
 
   // side by side with the self tutor: open the board position there; accept ?fen= from it
   const tb = document.getElementById("btn-lv-tutor");
-  if (tb) tb.onclick = () => window.open(`/tutor?fen=${encodeURIComponent(state.fen)}&rating=${$("#lv-rating").value}`, "selftutor");
+  if (tb) tb.onclick = () => {
+    const r = $("#lv-rating").value, c = G.course;
+    // a course position shown at its puzzle position: open the course puzzle itself (lead-in, solution, moments)
+    const atPuzzle = c && G.game && ply() === c.puzzlePly;
+    window.open(atPuzzle ? `/tutor?course=${encodeURIComponent(c.course)}&module=${encodeURIComponent(c.module)}&index=${c.index}&rating=${r}`
+      : `/tutor?fen=${encodeURIComponent(state.fen)}&rating=${r}`, "selftutor");
+  };
   const qs = new URLSearchParams(location.search), qf = qs.get("fen");
   if (qs.get("course")) {                            // a course position: the truncated PGN, at the solving position
     api(`/v1/courses/${encodeURIComponent(qs.get("course"))}/${encodeURIComponent(qs.get("module"))}/${+qs.get("index") || 0}/pgn`)
-      .then(async (r) => { await loadPgn(r.pgn, { remember: false }); if (r.check && r.check.lead_in) goTo(1); })
+      .then(async (r) => {
+        await loadPgn(r.pgn, { remember: false });
+        const puzzlePly = r.check && r.check.lead_in ? 1 : 0;
+        G.course = { course: qs.get("course"), module: qs.get("module"), index: +qs.get("index") || 0, puzzlePly };
+        goTo(puzzlePly);
+      })
       .catch((e) => toast("Could not open the course position: " + e.message));
   } else if (qf) loadText(qf, { remember: false });
 })();
