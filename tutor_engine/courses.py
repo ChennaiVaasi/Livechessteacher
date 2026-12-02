@@ -144,8 +144,58 @@ def _comment_text(game: chess.pgn.Game) -> str:
     for node in game.mainline():
         if node.comment:
             parts.append(node.comment)
+    parts = [p for p in parts if p and "lead-in" not in p.lower()]     # an instruction to the solver, not a note
     text = " ".join(p.strip() for p in parts if p and p.strip())
     return re.sub(r"\[%[^\]]*\]", "", text).strip()
+
+
+def _lead_in(game: chess.pgn.Game) -> bool:
+    """A puzzle PGN that starts one half-move early: the first move is the opponent's lead-in, said so in the
+    comment before it ("Play the lead-in move, then solve") or in a PuzzleLeadIn tag."""
+    if game.headers.get("PuzzleLeadIn", "").lower() in ("1", "yes", "true"):
+        return True
+    first = game.variations[0] if game.variations else None
+    text = " ".join(c for c in (game.comment, first.starting_comment if first else "") if c)
+    return "lead-in" in text.lower()
+
+
+def _clean(c: str | None) -> str | None:
+    c = re.sub(r"\[%[^\]]*\]", "", c or "").strip()
+    return c or None
+
+
+def _walk(node) -> list[dict]:
+    """A line from `node` (its own move first) down that branch's main continuation, with the author's comments."""
+    out, cur = [], node
+    while cur is not None:
+        out.append({"san": cur.san(), "uci": cur.move.uci(), "comment": _clean(cur.comment)})
+        cur = cur.variations[0] if cur.variations else None
+    return out
+
+
+def pgn_lines(game: chess.pgn.Game, fen: str) -> dict | None:
+    """The author's own lines around the question position `fen`: the main line from the solution on, the side lines
+    for other moves at the question (the student's wrong tries, with the author's refutation), and the side lines for
+    the opponent's other replies to the solution (the defences the author analysed). None if the PGN has no moves
+    from the question position."""
+    target = chess.Board(fen)
+    node = None
+    for n in [game, *game.mainline()]:
+        b = n.board()
+        if b.board_fen() == target.board_fen() and b.turn == target.turn:
+            node = n
+            break
+    if node is None or not node.variations:
+        return None
+    sol = node.variations[0]
+    main = _walk(sol)
+    # the critical moments the author marked ("Critical moment 2 ...") on the solver's own moves; the first move
+    # always counts. A calculation puzzle asks for each of them in turn.
+    moments = [0] + [i for i, x in enumerate(main) if i > 0 and i % 2 == 0
+                     and re.match(r"\s*critical moment\s*\d", x.get("comment") or "", re.I)]
+    return {"main": main, "moments": moments,
+            "tries": {v.move.uci(): _walk(v) for v in node.variations[1:]},
+            "replies": [_walk(v) for v in sol.variations]}
 
 
 def position(cid: str, mid: str, index: int) -> dict:
@@ -180,6 +230,11 @@ def position(cid: str, mid: str, index: int) -> dict:
             sol_uci = q.parse_san(sol).uci() if sol else (moves[1].uci() if len(moves) > 1 else None)
         except ValueError:
             sol_uci = None
+    elif moves and len(moves) >= 2 and _lead_in(game):
+        # the puzzle format: the opponent's lead-in move first, then the solution (the student plays after it)
+        prev_fen, last_move = board.fen(), moves[0].uci()
+        board.push(moves[0])
+        fen, sol_uci = board.fen(), moves[1].uci()
     else:
         fen = board.fen()
         sol_uci = moves[0].uci() if moves else None
@@ -188,4 +243,5 @@ def position(cid: str, mid: str, index: int) -> dict:
             "total": len(games), "fen": fen, "prev_fen": prev_fen, "last_move": last_move,
             "solution_uci": sol_uci, "comment": _comment_text(game) or None,
             "lesson": re.sub(r"^\d+\.\s*", "", lesson) if lesson else None,
-            "theme": h.get("Theme"), "phase": h.get("Phase"), "ref": h.get("CourseId")}
+            "theme": h.get("Theme"), "phase": h.get("Phase"), "ref": h.get("CourseId"),
+            "lines": pgn_lines(game, fen)}

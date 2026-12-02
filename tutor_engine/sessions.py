@@ -71,9 +71,13 @@ def start(fen: str, rating: int = 1400, base: int = 600, prev_fen: str | None = 
     opening = [f"{me} to move. Find the best move."]
     if course and course.get("lesson"):
         opening.insert(0, f"Lesson: {course['lesson']}")
+    n_moments = len(((course or {}).get("lines") or {}).get("moments") or [0]) if course else 1
+    if n_moments > 1:
+        opening.insert(1, f"This is a calculation puzzle: you will have to find {n_moments} moves, one at each "
+                          "critical moment of the line.")
     if first:
         opening.append(first)
-    return {"session": sid, "fen": fen, "to_move": me.lower(), "messages": opening,
+    return {"session": sid, "fen": fen, "to_move": me.lower(), "messages": opening, "moments": n_moments,
             "nudge_times": [s["after_s"] for s in data["nudges"]],
             "course": ({k: course[k] for k in ("course", "module", "index", "lesson", "theme", "total") if k in course}
                        if course else None)}
@@ -98,6 +102,8 @@ def opening_question(frameworks: list[dict]) -> str | None:
 def heat(sid: str) -> dict:
     """'Show me where to look' in a session (counts as a hint)."""
     s = _load(sid)
+    if _stage(s):
+        return heat_map(_cur_fen(s))
     return heat_map(s["fen"], s["data"]["pv"])
 
 
@@ -133,6 +139,8 @@ def nudge(sid: str) -> dict:
     steps = s["data"]["nudges"]
     if s["solved"] or s["revealed"]:
         return {"text": None, "done": True}
+    if _stage(s):                                     # a later moment: the hint ladder for that position
+        steps = [{"kind": "hint", "text": h["text"]} for h in live.hint_ladder(_cur_fen(s), s["rating"])["hints"]]
     i = s["nudge"]
     if i >= len(steps):
         return {"text": "That was the last hint. Try a move, or ask for the solution.", "done": True}
@@ -149,10 +157,21 @@ def move(sid: str, move_: str, seconds: float | None = None) -> dict:
     s = _load(sid)
     if s["solved"] or s["revealed"]:
         raise ValueError("this position is finished: continue or start a new one")
+    if _stage(s):
+        return _move_later(sid, s, move_, seconds)
     r = live.respond(s["fen"], s["rating"], move_, seconds, s["nudge"])
     course = s["data"].get("course") or {}
     good = r["verdict"] in ("best", "good") or (course.get("solution_uci") and r["uci"] == course["solution_uci"])
+    if good and r["uci"] != course.get("solution_uci") and _course_refutes(s, r["uci"]):
+        good = False                                  # the author's own line shows this move fails
+        refuted = True
+    else:
+        refuted = False
     attempts = s["attempts"] + 1
+    if good and len(_moments(s)) > 1:
+        _save(sid, attempts=attempts)
+        s["attempts"] = attempts
+        return _next_moment(sid, s, 0, r["move"], r["uci"] == _course_lines(s)["main"][0]["uci"])
     if good:
         _save(sid, solved=1, attempts=attempts)
         _record(s, "solved" if s["nudge"] == 0 else "solved with hints", attempts, seconds)
@@ -162,11 +181,17 @@ def move(sid: str, move_: str, seconds: float | None = None) -> dict:
                 **_finished(s, r["move"])}
     _save(sid, attempts=attempts)
     fk = r.get("failure")
+    if refuted and not fk:                            # the engine liked it; the course shows why it fails
+        fk = {"label": "Looks fine, but fails",
+              "student": f"{r['move']} looks like it works, but it does not. Play it through: what does "
+                         f"{NAMES[not chess.Board(s['fen']).turn]} do now?"}
     msg = fk["student"] if fk else r["say_to_student"]
     if attempts >= 2 and s["nudge"] < len(s["data"]["nudges"]):
         msg += " Would you like a hint?"
+    in_course = r["uci"] in (_course_lines(s).get("tries") or {})
     return {"correct": False, "move": r["move"], "message": msg, "label": fk["label"] if fk else None,
-            "close": r["verdict"] == "inaccuracy", "can_show_why": bool((r.get("what_it_allows") or {}).get("refutation")),
+            "close": r["verdict"] == "inaccuracy",
+            "can_show_why": in_course or bool((r.get("what_it_allows") or {}).get("refutation")),
             "attempts": attempts}
 
 
@@ -229,10 +254,70 @@ def _consequence(board: chess.Board, played: chess.Move, best_es: float) -> dict
     return {"line": sans[:6], "kind": "worse"}
 
 
+def _next_moment(sid: str, s: dict, k: int, played: str, exact: bool) -> dict:
+    """Moment k was found: play the course line on to moment k+1 (the opponent's replies and any moves in between),
+    or finish the puzzle after the last moment."""
+    moments, main = _moments(s), _course_lines(s)["main"]
+    board = chess.Board(_cur_fen(s))
+    me = NAMES[board.turn]
+    course_san = main[moments[k]]["san"]
+    head = "Correct!" if exact else f"{played} works too, but we follow the course line: {course_san}."
+    if k + 1 >= len(moments):                        # the last moment: the puzzle is solved
+        _save(sid, solved=1)
+        _record(s, "solved" if s["nudge"] == 0 else "solved with hints", s["attempts"], None)
+        return {"correct": True, "move": course_san, "message": f"{head} You found all {len(moments)} critical moves.",
+                "also_good": [], "moment": k + 1, "moments": len(moments), **_finished(s, main[0]["san"])}
+    seg = main[moments[k]: moments[k + 1]]
+    for x in seg:
+        board.push_uci(x["uci"])
+    replies = " ".join(x["san"] for x in seg[1:])
+    _set_stage(sid, s, k + 1)
+    return {"correct": True, "continue": True, "move": course_san, "moment": k + 2, "moments": len(moments),
+            "segment": [x["uci"] for x in seg], "segment_san": [x["san"] for x in seg], "fen": board.fen(),
+            "message": f"{head} The line goes on: {replies}. Critical moment {k + 2} of {len(moments)}: "
+                       f"{me} to move again. Find the best move."}
+
+
+def _move_later(sid: str, s: dict, move_: str, seconds: float | None) -> dict:
+    """A move at a later critical moment: the course move (or the engine's best) moves the puzzle on."""
+    k = _stage(s)
+    fen = _cur_fen(s)
+    target = _course_lines(s)["main"][_moments(s)[k]]
+    r = live.respond(fen, s["rating"], move_, seconds, s["nudge"])
+    attempts = s["attempts"] + 1
+    _save(sid, attempts=attempts)
+    s["attempts"] = attempts
+    if r["uci"] == target["uci"] or r["verdict"] == "best":
+        return _next_moment(sid, s, k, r["move"], r["uci"] == target["uci"])
+    fk = r.get("failure")
+    msg = fk["student"] if fk else r["say_to_student"]
+    if r["verdict"] == "good":                        # fine, but not the one clearly best move of this moment
+        msg = f"{r['move']} is playable, but there is a stronger move here: this is a critical moment. Look again."
+    return {"correct": False, "move": r["move"], "message": msg, "label": fk["label"] if fk else None,
+            "close": r["verdict"] in ("good", "inaccuracy"),
+            "can_show_why": bool((r.get("what_it_allows") or {}).get("refutation")), "attempts": attempts}
+
+
 def why_not(sid: str, move_: str) -> dict:
     """After a wrong move in a session: what the opponent does now (never the best move)."""
     s = _load(sid)
-    return consequence(s["fen"], s["rating"], move_)
+    if _stage(s):
+        return {**consequence(_cur_fen(s), s["rating"], move_), "source": "engine"}
+    board = chess.Board(s["fen"])
+    try:
+        uci = chess.Move.from_uci(move_).uci() if chess.Move.from_uci(move_) in board.legal_moves else board.parse_san(move_).uci()
+    except ValueError:
+        uci = board.parse_san(move_).uci()
+    tried = (_course_lines(s).get("tries") or {}).get(uci)
+    if tried and len(tried) > 1:                      # the author analysed this move: show the author's line
+        notes = _notes(tried)
+        opp = NAMES[not board.turn]
+        text = " ".join(n["text"] for n in notes) if notes else None
+        line = [x["san"] for x in tried[1:]]
+        return {"move": tried[0]["san"], "line": line, "label": "From the course",
+                "consequence": "course", "source": "course", "notes": notes, "added": None,
+                "message": text or f"After {tried[0]['san']}, {opp} answers {' '.join(line)}. Go back and look again."}
+    return {**consequence(s["fen"], s["rating"], move_), "source": "engine"}
 
 
 def consequence(fen: str, rating: int, move_: str) -> dict:
@@ -248,7 +333,10 @@ def consequence(fen: str, rating: int, move_: str) -> dict:
     line = c["line"]
     fk = r.get("failure") or {}
     shown = " ".join(line)
-    if fk.get("kind") == "move_order":                        # show the problem with the order, not the right order
+    if fk.get("kind") == "gives_time":                        # the same plan, but the opponent gets the saving move in
+        msg = fk["explain"]
+        line = fk["added"]["line"][1:]
+    elif fk.get("kind") == "move_order":                        # show the problem with the order, not the right order
         msg = (f"Played now, {r['move']} runs into {shown}" if line else f"{r['move']} comes too early") + \
               f". The idea is right: find what {me} has to do first."
     elif c["kind"] == "mate":
@@ -267,16 +355,32 @@ def consequence(fen: str, rating: int, move_: str) -> dict:
         msg = (f"After {r['move']}, {opp} answers {shown} and holds: the win is gone. "
                "Go back and find a more forceful move.")
     elif line:
-        msg = f"After {r['move']}, {opp} answers {shown}, and your position is worse. Go back and look again."
+        after = board.copy(stack=False)
+        after.push(played)
+        still = 1 - expected_score(live.move_evals(after)[0]["cp"])
+        msg = (f"After {r['move']}, {opp} answers {shown}. You are still better, but less than you could be: "
+               "go back and look for the stronger move." if still >= 0.6 else
+               f"After {r['move']}, {opp} answers {shown}, and {opp} has the easier game now. Go back and look again.")
     else:
         msg = f"{r['move']} is not the best here. Look again."
-    return {"move": r["move"], "line": line, "label": fk.get("label"), "consequence": c["kind"], "message": msg}
+    label = fk.get("label")
+    if fk.get("kind") == "gives_time":                        # after the line is shown, the move can be named
+        a = fk["added"]
+        label = f"Gives {a['by']} time for {a['move']}" if a["by"] == opp else f"Costs a move ({a['move']})"
+    return {"move": r["move"], "line": line, "label": label, "consequence": c["kind"], "message": msg,
+            "added": fk.get("added")}
 
 
 def solution(sid: str) -> dict:
     s = _load(sid)
     _save(sid, revealed=1)
     _record(s, "shown the answer", s["attempts"], None)
+    if len(_moments(s)) > 1:                          # a calculation puzzle: the move of this moment, then the line
+        k, main = _stage(s), _course_lines(s)["main"]
+        t = main[_moments(s)[k]]
+        return {"move": t["san"], "uci": t["uci"], "fen": _cur_fen(s),
+                "message": f"The move at critical moment {k + 1} of {len(_moments(s))} is {t['san']}.",
+                **_finished(s, main[0]["san"])}
     return {"move": s["data"]["best_san"], "uci": s["data"]["best_uci"],
             "message": f"The best move is {s['data']['best_san']}.", **_finished(s, s["data"]["best_san"])}
 
@@ -287,7 +391,7 @@ def _lower_first(words: str) -> str:
     return words if words.split(" ")[0] in ("White", "Black") else words[0].lower() + words[1:]
 
 
-def _clarity(board: chess.Board, first: chess.Move) -> dict:
+def _clarity(board: chess.Board, first: chess.Move, given: list[str] | None = None) -> dict:
     """The right move, played on until its point is clear: mate, a pawn that promotes, material won (once the
     captures are over), or - when nothing is won - the position after a few moves, judged in words.
     Returns the line (SAN, starting with `first`, at most 12 half-moves) and the point."""
@@ -306,8 +410,12 @@ def _clarity(board: chess.Board, first: chess.Move) -> dict:
     if b.is_checkmate():
         return {"line": sans, "point": "and it is mate"}
     if not b.is_game_over():
-        rep = live.move_evals(b)[0]
-        for san in [rep["san"], *rep.get("pv", [])[1:11]]:
+        if given is not None:                           # the author's line (a course PGN), not the engine's
+            follow = list(given[:11])
+        else:
+            rep = live.move_evals(b)[0]
+            follow = [rep["san"], *rep.get("pv", [])[1:11]]
+        for san in follow:
             try:
                 m = b.parse_san(san)
             except ValueError:
@@ -409,16 +517,112 @@ def _until_quiet(board: chess.Board, line: list[str], me: chess.Color, limit: in
     return line, ended
 
 
+def _course_lines(s: dict) -> dict:
+    return ((s["data"].get("course") or {}).get("lines")) or {}
+
+
+def _moments(s: dict) -> list[int]:
+    """Plies into the course's main line where the student has to find the move (0 = the first move)."""
+    lines = _course_lines(s)
+    return (lines.get("moments") or [0]) if lines.get("main") else [0]
+
+
+def _stage(s: dict) -> int:
+    return s["data"].get("stage", 0)
+
+
+def _cur_fen(s: dict) -> str:
+    """The position the student is solving now: the question, or a later critical moment of the course line."""
+    k = _stage(s)
+    if not k:
+        return s["fen"]
+    b = chess.Board(s["fen"])
+    for x in _course_lines(s)["main"][: _moments(s)[k]]:
+        b.push_uci(x["uci"])
+    return b.fen()
+
+
+def _set_stage(sid: str, s: dict, k: int):
+    s["data"]["stage"] = k
+    _save(sid, data=json.dumps(s["data"]), nudge=0)
+
+
+def _line_end(fen: str, items: list[dict]) -> chess.Board | None:
+    b = chess.Board(fen)
+    try:
+        for x in items:
+            b.push_uci(x["uci"])
+    except ValueError:
+        return None
+    return b
+
+
+def _course_refutes(s: dict, uci: str) -> bool:
+    """The author analysed this move in a side line, and the line ends clearly worse for the student than the main
+    line: mate against them, or a position the engine judges much worse. Beats a shallow engine "good" (e.g. a pawn
+    race the engine does not see to the end)."""
+    from teacher_engine.evaluator import expected_score
+    lines = _course_lines(s)
+    tried, main = (lines.get("tries") or {}).get(uci), lines.get("main")
+    if not tried or not main:
+        return False
+    me = chess.Board(s["fen"]).turn
+    end_t, end_m = _line_end(s["fen"], tried), _line_end(s["fen"], main)
+    if end_t is None or end_m is None:
+        return False
+    if end_t.is_checkmate():
+        return end_t.turn == me
+    def es(b):
+        if b.is_game_over():
+            o = b.outcome()
+            return 0.5 if o.winner is None else (1.0 if o.winner == me else 0.0)
+        v = expected_score(live.move_evals(b)[0]["cp"])
+        return v if b.turn == me else 1 - v
+    return es(end_t) <= es(end_m) - 0.15
+
+
+def _notes(items: list[dict]) -> list[dict]:
+    return [{"ply": i, "san": x["san"], "text": x["comment"]} for i, x in enumerate(items) if x.get("comment")]
+
+
+def _course_line(board: chess.Board, items: list[dict]) -> dict:
+    """A line from the course PGN, played the same way as an engine line: the point worked out on it, the engine
+    only continuing where the author stopped before the point was clear. Keeps the author's comments."""
+    sans = [x["san"] for x in items]
+    first = board.parse_san(sans[0])
+    c = _clarity(board, first, given=sans[1:])
+    longer = len(c["line"]) > len(sans)
+    line = c["line"] if longer or len(c["line"]) >= len(sans) else sans     # never cut the author's line short
+    point = c["point"]
+    if line is sans and len(c["line"]) < len(sans):  # the point was judged earlier in the line: judge where it ends
+        from teacher_engine.script import eval_words
+        end = board.copy(stack=False)
+        for x in sans:
+            end.push_san(x)
+        if end.is_checkmate():
+            point = "and it is mate"
+        elif end.is_game_over():
+            point = "and it is a draw"
+        else:
+            cp, _ = live.rt().evaluator.evaluate(end)
+            point = "and then: " + _lower_first(eval_words(cp if end.turn else -cp))
+    return {"line": line, "point": point, "notes": _notes(items),
+            "source": "course, then engine" if longer else "course"}
+
+
 def _finished(s: dict, played: str) -> dict:
     """Once solved (or revealed): the explanation, and how the game continues."""
     d = s["data"]
     board = chess.Board(s["fen"])
     nxt = None
+    main = _course_lines(s).get("main") or []
+    on_main = bool(main) and main[0]["san"] == played
     try:
         m = board.parse_san(played)
         board.push(m)
         if not board.is_game_over():
-            reply = live.move_evals(board)[0]
+            reply = ({"san": main[1]["san"], "uci": main[1]["uci"]} if on_main and len(main) > 1
+                     else live.move_evals(board)[0])
             after = board.copy()
             after.push(chess.Move.from_uci(reply["uci"]))
             nxt = {"reply": reply["san"], "reply_uci": reply["uci"], "fen_after_move": board.fen(),
@@ -433,7 +637,10 @@ def _finished(s: dict, played: str) -> dict:
     idea = None
     try:
         b0 = chess.Board(s["fen"])
-        idea = _clarity(b0, b0.parse_san(played))       # the whole idea, until its point is clear
+        if on_main:                                     # the author's own line, with the author's notes
+            idea = _course_line(b0, main)
+        else:
+            idea = {**_clarity(b0, b0.parse_san(played)), "source": "engine"}   # until its point is clear
     except Exception:  # noqa: BLE001
         idea = None
     return {"explanation": explanation, "lesson": lesson, "next": nxt, "idea": idea,
@@ -583,7 +790,37 @@ def defences(sid: str, k: int = 3) -> dict:
     s = _load(sid)
     if not (s["solved"] or s["revealed"]):
         raise ValueError("find the move first: the defences come after the solution")
-    return defences_after(s["fen"], s["rating"], s["data"]["best_uci"], k)
+    lines = _course_lines(s)
+    main = lines.get("main") or []
+    sol = main[0]["uci"] if main else s["data"]["best_uci"]
+    out = defences_after(s["fen"], s["rating"], sol, k)
+    for d in out["defences"]:
+        d["source"] = "engine"
+    if not main:
+        return out
+    board = chess.Board(s["fen"])
+    board.push(chess.Move.from_uci(sol))
+    course = []
+    for items in [main[1:], *(lines.get("replies") or [])[1:]]:     # the author's main reply, then the side lines
+        if not items:
+            continue
+        b2 = board.copy(stack=False)
+        b2.push(chess.Move.from_uci(items[0]["uci"]))
+        if len(items) > 1 and not b2.is_game_over():
+            c = _course_line(b2, items[1:])
+            line, point, src = [items[0]["san"], *c["line"]], c["point"], c["source"]
+        else:
+            line, point, src = [items[0]["san"]], "", "course"
+        notes = _notes(items)
+        course.append({"defence": items[0]["san"], "uci": items[0]["uci"],
+                       "tag": "the course's main line" if not course else "a line from the course",
+                       "line": line, "point": point, "chosen_by": None, "source": src, "notes": notes})
+    seen = {d["uci"] for d in course}
+    out["defences"] = course + [d for d in out["defences"] if d["uci"] not in seen]
+    best = out["defences"][0]
+    out["message"] = (f"{NAMES[not chess.Board(s['fen']).turn]}'s reply in the course is {best['defence']}: "
+                      f"{' '.join(best['line'])}" + (f", {best['point']}." if best["point"] else "."))
+    return out
 
 
 def defences_after(fen: str, rating: int, move_: str | None = None, k: int = 3) -> dict:

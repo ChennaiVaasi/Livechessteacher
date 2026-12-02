@@ -291,7 +291,12 @@ def _panel_full(fen: str, rating: int) -> dict:
                              tempting=tempting, best_uci=best_uci, goal_sentence=S.goal_sentence, tempo=tempo)
     except Exception as e:  # noqa: BLE001
         questions = {"frameworks": [], "error": str(e)}
-    return {"script": teacher_script, "questions": questions, "tempo": tempo,
+    from . import explain as X
+    try:                                          # which feature explains this position (and why the move is good)
+        show = X.choose(board, r, threat=th, tempo=tempo, tempting=tempting, probs=probs, best_uci=best_uci)
+    except Exception as e:  # noqa: BLE001
+        show = {"feature": None, "error": str(e)}
+    return {"script": teacher_script, "questions": questions, "tempo": tempo, "show": show,
             "evaluation": {"display_white": ev["display_white"], "best_move": ev["best_move"], "best_uci": ev["best_uci"],
                            "pv": ev["pv"][:6], "depth": "full", "equally_good": near, "teacher_only": True},
             "level": r["level"], "what_to_teach": r["teaching_decisions"], "values": r["values"],
@@ -703,12 +708,47 @@ def failure_kind(fen: str, played_uci: str) -> dict | None:
                     "student": f"Careful: this turns a winning position into a losing one. What can {opp} do now?",
                     "teacher": f"{san} turns the win into a loss: {opp} answers {reply['san']} "
                                f"({' '.join(reply.get('pv', [])[1:4])}); {best['san']} was winning."}
+        # 6b. the same plan, but the opponent gets time for the move that saves them (or we waste one): found by
+        # taking each move of the line back
+        from . import explain as X
+        try:
+            am = X.added_moves(board, played_uci, best["uci"], given=[reply["san"], *reply.get("pv", [])[1:]])
+        except Exception:  # noqa: BLE001
+            am = None
+        if am:
+            k = am["key"]
+            label = (f"Gives {opp} time to defend" if k["by"] == opp else "Costs a move")
+            short = (f"{'You are still better, but this' if played_es >= 0.6 else 'This'} gives {opp} time to defend. "
+                     f"Is there an order that gives {opp} no time?" if k["by"] == opp else
+                     f"This leads to a line where you have to spend a move you would rather not. Is there a better order?")
+            return {"kind": "gives_time", "label": label, "student": short, "explain": X.added_moves_words(am, True),
+                    "teacher": X.added_moves_words(am, False), "still_better": played_es >= 0.6,
+                    "added": {"move": k["move"], "by": k["by"], "line": am["line"], "without": k["without"],
+                              "blow": k["blow"]}}
         if best_es >= 0.8 and played_es < 0.65:
             return {"kind": "lets_win_slip", "label": "Lets the win slip",
                     "student": "This lets the win slip: nothing is lost, but the win is gone. Is there a more forceful move?",
                     "teacher": f"{san} lets the win slip; {best['san']} keeps it ({' '.join(best.get('pv', [])[:4])})."}
-        # 7. positional
-        return {"kind": "positional", "label": "Positional mistake",
-                "student": "Nothing is lost at once, but your position gets worse. What does the move give up?",
+        # 7. positional: said concretely - what it lets the opponent do, or what it leaves undone of our plan
+        try:
+            pw = X.mistake_words(board, played_uci, best["uci"], still_better=played_es >= 0.6)
+        except Exception:  # noqa: BLE001
+            pw = None
+        if pw:
+            return pw
+        rline = " ".join([san, reply["san"]])
+        if played_es >= 0.6:                          # still better: the lesson is the bigger advantage missed
+            return {"kind": "misses_more", "label": "Misses a bigger advantage",
+                    "student": f"You are still better after {san}, but there is something stronger. "
+                               f"Look for a move that gives {opp} fewer choices.",
+                    "teacher": f"{san} keeps an advantage, but {best['san']} is stronger ({' '.join(best.get('pv', [])[:4])})."}
+        if el == "calculation":                       # no structural reason: the reply itself is the lesson
+            cont = " ".join([reply["san"], *reply.get("pv", [])[1:3]])
+            student = (f"After {san}, {opp} plays {cont}, and {opp} is the one making progress. "
+                       "Play it through: which of your pieces or squares does it hurt?")
+        else:
+            student = (f"After {rline}, {reason[0].lower() + reason[1:]}. "
+                       "Can you find a move that keeps that from happening?")
+        return {"kind": "positional", "label": "Gives something away", "student": student,
                 "teacher": f"{san}: {reason} ({TITLES.get(el, el)})."}
     return None

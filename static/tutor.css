@@ -53,3 +53,5 @@ body.tutor { min-height: 100vh; }
 .t-courses summary { cursor: pointer; font-weight: 600; }
 .t-courses .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .t-layout > .t-courses { grid-column: 1 / -1; margin-bottom: 0; }
+.course-notes { margin: 4px 0 6px 18px; padding: 0; font-size: 0.92em; }
+.course-notes li { margin: 2px 0; }

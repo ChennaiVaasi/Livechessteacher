@@ -197,6 +197,26 @@
     if (n.done) $("#t-help").disabled = true;
   }
 
+  // a calculation puzzle: one critical moment found, the course line goes on to the next one
+  async function nextMoment(a) {
+    T.busy = true;
+    const res = await api("/v1/board/lines", { fen: T.question, lines: [a.segment_san] });
+    const line = res.lines[0];
+    if (line) {
+      show(line.start);
+      for (const [i, st] of line.steps.entries()) {
+        await sleep(i ? 750 : 200);
+        show(st.fen, [uciArrow(st.uci, i % 2 ? "bad" : "good")]);
+      }
+    } else show(a.fen);
+    T.question = a.fen; T.exploring = false; T.heat = null;
+    $("#t-teacher-link").href = `/?fen=${encodeURIComponent(a.fen)}`;
+    // the author's notes wait for the end: they often give the rest of the line away
+    say(`<div class="tag-line">Critical moment ${a.moment - 1} of ${a.moments} found</div>${esc(a.message)}`, "tutor good", null);
+    T.t0 = Date.now(); T.nudgesAsked = 0;
+    T.busy = false;
+  }
+
   async function answer(r) {
     T.busy = true;
     say(r.san, "student");
@@ -207,6 +227,7 @@
     catch (e) { wait.remove(); T.busy = false; say(esc(e.message), "tutor bad"); return; }
     wait.remove();
     T.busy = false;
+    if (a.correct && a.continue) { nextMoment(a); return; }
     if (a.correct) { finish(a, "good"); return; }
     const d = say(`${a.label ? `<div class="tag-line">${esc(a.label)}</div>` : ""}${esc(a.message)}
       <div class="btns">${a.can_show_why ? `<button data-why>Show me what happens</button>` : ""}<button data-retry>Try again</button></div>`,
@@ -224,8 +245,18 @@
         const x = await api("/move", { fen, move: m }); fen = x.fen;
         show(fen, [uciArrow(x.uci, "bad")]);
       }
-      const end = say(`${w.label ? `<div class="tag-line">${esc(w.label)}</div>` : ""}${esc(w.message)}
-        <div class="btns"><button class="primary" data-backq>Back to the position</button><button data-replay>Play it again</button></div>`, "tutor", r.fen);
+      const end = say(`${w.label ? `<div class="tag-line">${esc(w.label)}</div>` : ""}${esc(w.message)}${srcTag(w)}
+        <div class="btns"><button class="primary" data-backq>Back to the position</button><button data-replay>Play it again</button>
+          ${w.added ? `<button data-takeback>Take ${esc(w.added.move)} back</button>` : ""}</div>`, "tutor", r.fen);
+      const tb = end.querySelector("[data-takeback]");
+      if (tb) tb.onclick = async () => {                // the same position without the saving move: now the blow works
+        const res = await api("/v1/board/lines", { fen: w.added.without, lines: [w.added.blow.slice(0, 5)] });
+        T.exploring = true;
+        show(w.added.without);
+        say(`Here is the same position without ${esc(w.added.move)}. Now there is ${esc(w.added.blow[0])}:
+          ${esc(w.added.blow.slice(0, 5).join(" "))}. That is why ${esc(w.added.move)} matters.`, "tutor hint");
+        if (res.lines[0]) { await new Promise((ok) => setTimeout(ok, 900)); playLine({ ...res.lines[0], side: "us" }); }
+      };
       end.querySelector("[data-backq]").onclick = () => { T.exploring = false; T.playing = (T.playing || 0) + 1; show(T.question); };
       end.querySelector("[data-replay]").onclick = async () => {
         const res = await api("/v1/board/lines", { fen: r.fen, lines: [w.line] });
@@ -267,6 +298,12 @@
     }
   }
 
+  const SRC = { course: "from the course", "course, then engine": "from the course, continued by the engine", engine: "engine line" };
+  function srcTag(x) { return x && x.source ? ` <span class="small muted src-${x.source === "engine" ? "engine" : "course"}">· ${esc(SRC[x.source] || x.source)}</span>` : ""; }
+  function notesHtml(notes) {
+    return notes && notes.length ? `<ul class="course-notes">${notes.map((n) => `<li><strong>${esc(n.san)}</strong>: ${esc(n.text)}</li>`).join("")}</ul>` : "";
+  }
+
   async function showDefences() {
     const wait = thinking();
     let d;
@@ -277,7 +314,7 @@
     const pctTxt = (x) => (x == null ? "" : ` <span class="small muted">(${Math.round(x * 100)}% of players choose it)</span>`);
     const msg = say(`<div class="tag-line">After ${esc(d.move)}: the defences</div>
       ${d.defences.map((x, i) => `<p><strong>${esc(x.defence)}</strong>, ${esc(x.tag)}${pctTxt(x.chosen_by)}:
-        ${esc(x.line.join(" "))}, ${esc(x.point)}. <button data-dline="${i}">Play it</button></p>`).join("")}`, "tutor lesson", d.after);
+        ${esc(x.line.join(" "))}${x.point ? `, ${esc(x.point)}` : ""}.${srcTag(x)} <button data-dline="${i}">Play it</button></p>${notesHtml(x.notes)}`).join("")}`, "tutor lesson", d.after);
     const res = await api("/v1/board/lines", { fen: d.after, lines: d.defences.map((x) => x.line) });
     msg.querySelectorAll("[data-dline]").forEach((b) => b.onclick = () => {
       const line = res.lines[+b.dataset.dline];
@@ -291,7 +328,7 @@
     const res = await api("/v1/board/lines", { fen: q, lines: [idea.line] });
     const line = res.lines[0];
     if (!line) return;
-    const msg = say(`<div class="tag-line">The whole idea</div>${esc(idea.line.join(" "))}, ${esc(idea.point)}.
+    const msg = say(`<div class="tag-line">The whole idea</div>${esc(idea.line.join(" "))}, ${esc(idea.point)}.${srcTag(idea)}${notesHtml(idea.notes)}
       <div class="btns"><button data-ideaplay>Play it again</button><button data-ideaback>Back to the position</button></div>`, "tutor good");
     msg.querySelector("[data-ideaplay]").onclick = () => playLine({ ...line, side: "us" });
     msg.querySelector("[data-ideaback]").onclick = () => { T.exploring = false; T.playing = (T.playing || 0) + 1; show(q); };

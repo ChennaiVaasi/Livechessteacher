@@ -135,8 +135,14 @@
     box.innerHTML = `<div class="live-card bad-card">
       ${c.label ? `<div class="tag-line">${esc(c.label)}</div>` : ""}
       <p><strong>What happens:</strong> ${esc(c.message)}</p>
-      <div class="row">${line ? `<button data-replay>Play it again</button>` : ""}<button data-backq>Back to the question</button></div></div>`;
+      <div class="row">${line ? `<button data-replay>Play it again</button>` : ""}
+        ${c.added ? `<button data-takeback>Take ${esc(c.added.move)} back</button>` : ""}<button data-backq>Back to the question</button></div></div>`;
     box.querySelector("[data-backq]").onclick = () => backToQuestion(q);
+    const tb = box.querySelector("[data-takeback]");
+    if (tb) tb.onclick = async () => {                // the same position without the saving move: the blow now works
+      const [bl] = await linesFor([c.added.without], [c.added.blow.slice(0, 5)]);
+      if (bl) demoLine({ ...bl, side: "us" });
+    };
     if (line) {
       box.querySelector("[data-replay]").onclick = () => demoLine({ ...line, side: "them" }, "bad");
       demoLine({ ...line, side: "them" }, "bad");
@@ -195,6 +201,7 @@
           <button data-answer="${esc(reply[0].uci)}">Play it</button></p>
         ${reply.length > 1 ? `<p class="small">Also likely: ${reply.slice(1, 4).map((m) => `${answerMv(m.move, m.uci)} ${pct(m.probability)}`).join(" · ")}</p>` : ""}
       </div>` : ""}
+      ${showCard()}
       ${questionsCard()}
       <div class="live-card script-card">
         <h3>What to say <span class="live-timer" id="lv-timer">0 s</span></h3>
@@ -285,6 +292,7 @@
         : `<p class="muted small">No idea here has a clear “works / fails” pair.</p>`;
       $("#lv-compose-out").innerHTML = L.composeHtml;
     });
+    wireShow();
     linkMoves($("#lv-panel"), [L.fen]).catch(() => {});
     document.querySelectorAll("#lv-panel [data-line]").forEach((a) =>
       a.addEventListener("click", () => playLine(+a.dataset.line).catch((e) => toast(e.message))));
@@ -308,6 +316,41 @@
     linkMoves($("#lv-nudge"), [L.fen]).catch(() => {});
     $("#lv-nudge").querySelectorAll("[data-pass]").forEach((b) => b.onclick = () => { L.explore = true; setPosition(b.dataset.pass); });
     $("#lv-nudge").querySelectorAll("[data-back-question]").forEach((b) => b.onclick = () => { L.explore = false; setPosition(L.fen); });
+  }
+
+  // the one feature that explains this position, chosen by the teacher engine
+  function showCard() {
+    const s = L.full && L.full.show;
+    if (!s || !s.feature) return "";
+    return `<div class="live-card show-card">
+      <h3>Show this first: ${esc(s.title)}</h3>
+      <p class="small muted">${esc(s.why)}</p>
+      <p>${esc(s.text)}</p>
+      <div class="row"><button data-show>${esc(s.action.label)}</button>
+        ${s.action.type === "compare" ? `<button data-show-alt>Play ${esc(s.action.lines[1][0])} instead</button>` : ""}
+        <button data-show-back>Back to the question</button></div>
+      ${s.also && s.also.length ? `<p class="small muted">Also useful here: ${s.also.map((a) => esc(a.title)).join(" · ")}</p>` : ""}
+    </div>`;
+  }
+  function wireShow() {
+    const s = L.full && L.full.show, btn = document.querySelector("#lv-panel [data-show]");
+    if (!s || !s.feature || !btn) return;
+    const a = s.action, q = L.fen;
+    const play = async (sans, side) => {
+      const [line] = await linesFor([q], [sans]);
+      if (line) demoLine({ ...line, side: side || line.side }, side === "them" ? "bad" : undefined);
+    };
+    btn.onclick = () => {
+      if (a.type === "pass") { L.explore = true; setPosition(a.fen); $("#lv-status").textContent = "Showing the position with the other side to move; the panel stays on the question."; }
+      else if (a.type === "line") play(a.sans, a.side).catch((e) => toast(e.message));
+      else if (a.type === "compare") play(a.lines[0]).catch((e) => toast(e.message));
+      else if (a.type === "heat") $("#lv-heat").click();
+      else if (a.type === "compose") { $("#lv-compose").click(); $("#lv-compose").scrollIntoView({ block: "center" }); }
+      else if (a.type === "defence") document.querySelector("#lv-panel [data-best-defence]").click();
+    };
+    const alt = document.querySelector("#lv-panel [data-show-alt]");
+    if (alt) alt.onclick = () => play(a.lines[1], "them").catch((e) => toast(e.message));
+    document.querySelector("#lv-panel [data-show-back]").onclick = () => backToQuestion(q);
   }
 
   function questionsCard() {

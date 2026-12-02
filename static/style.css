@@ -182,6 +182,8 @@ a.mv { cursor: pointer; color: inherit; text-decoration: underline dotted; text-
 .questions-card .fw-wrong { color: var(--warn, #c98a00); margin: 2px 0; }
 .nudge-card { border-color: var(--warn, #c98a00); background: color-mix(in srgb, var(--warn, #c98a00) 8%, var(--surface)); }
 .nudge-card .nudge-text { font-size: 1.1em; margin: 6px 0; }
+.show-card { border-color: var(--good, #2e7d32); border-width: 2px; }
+.show-card p { margin: 6px 0; line-height: 1.5; }
 
 /* moves and squares in the teacher panel's text: hover to see, click to play */
 .mv-link, .sq-link { cursor: pointer; border-radius: 4px; padding: 0 2px; text-decoration: underline dotted; text-underline-offset: 3px; }
