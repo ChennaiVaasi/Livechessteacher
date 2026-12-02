@@ -209,7 +209,9 @@ def position(cid: str, mid: str, index: int) -> dict:
     if game is None:
         raise ValueError("could not read this position")
     h = game.headers
-    if m.get("kind") == "games":                       # a complete game: the tutor walks through it
+    complete = (not h.get("PuzzleFEN") and game.board().board_fen() == chess.STARTING_BOARD_FEN
+                and len(list(game.mainline_moves())) > 20)      # a complete game kept among the positions
+    if m.get("kind") == "games" or complete:           # a complete game: the tutor walks through it
         return {"kind": "game", "course": cid, "course_name": c["name"], "module": mid, "module_name": m["name"],
                 "index": index, "total": len(games), "pgn": games[index],
                 "white": h.get("White"), "black": h.get("Black"), "lesson": h.get("Lesson") or h.get("Event")}
@@ -225,9 +227,11 @@ def position(cid: str, mid: str, index: int) -> dict:
             if after.board_fen() != chess.Board(fen).board_fen():
                 prev_fen = last_move = None
         q = chess.Board(fen)
-        sol = h.get("PuzzleMove")
+        sol = h.get("PuzzleMove") or h.get("Solution")
+        # without a tag: the move after the lead-in, or the first move when the PGN starts at the question
+        nth = 1 if prev_fen else 0
         try:
-            sol_uci = q.parse_san(sol).uci() if sol else (moves[1].uci() if len(moves) > 1 else None)
+            sol_uci = q.parse_san(sol).uci() if sol else (moves[nth].uci() if len(moves) > nth else None)
         except ValueError:
             sol_uci = None
     elif moves and len(moves) >= 2 and _lead_in(game):

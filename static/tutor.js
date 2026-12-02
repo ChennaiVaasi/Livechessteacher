@@ -153,8 +153,11 @@
       return;
     }
     T.course = s.course || null;
+    const teacherLink = () => (T.course ? `/?course=${encodeURIComponent(T.course.course)}&module=${encodeURIComponent(T.course.module)}&index=${T.course.index}`
+      : null);
     if (s.fen !== fen) { T.question = s.fen; show(s.fen); $("#t-teacher-link").href = `/?fen=${encodeURIComponent(s.fen)}`; }
     if (T.course) say(`<div class="tag-line">${esc(courseLabel())}</div>`, "tutor", null);
+    if (teacherLink()) $("#t-teacher-link").href = teacherLink();   // the teacher panel opens the truncated PGN
     T.session = s.session; T.nudgeTimes = s.nudge_times;
     s.messages.forEach((m, i) => say(i === 0 ? `<strong>${esc(m)}</strong>` : `<div class="q">${esc(m)}</div>`, i === 0 ? "tutor" : "tutor question"));
     T.t0 = Date.now();

@@ -122,8 +122,12 @@
   // side by side with the self tutor: open the board position there; accept ?fen= from it
   const tb = document.getElementById("btn-lv-tutor");
   if (tb) tb.onclick = () => window.open(`/tutor?fen=${encodeURIComponent(state.fen)}&rating=${$("#lv-rating").value}`, "selftutor");
-  const qf = new URLSearchParams(location.search).get("fen");
-  if (qf) loadText(qf, { remember: false });
+  const qs = new URLSearchParams(location.search), qf = qs.get("fen");
+  if (qs.get("course")) {                            // a course position: the truncated PGN, at the solving position
+    api(`/v1/courses/${encodeURIComponent(qs.get("course"))}/${encodeURIComponent(qs.get("module"))}/${+qs.get("index") || 0}/pgn`)
+      .then(async (r) => { await loadPgn(r.pgn, { remember: false }); if (r.check && r.check.lead_in) goTo(1); })
+      .catch((e) => toast("Could not open the course position: " + e.message));
+  } else if (qf) loadText(qf, { remember: false });
 })();
 
 /* Compose tab: compose by ideas */

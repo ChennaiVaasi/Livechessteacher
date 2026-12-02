@@ -155,6 +155,15 @@ def course_start(body: CourseStartIn):
                                          body.student, pos)}
 
 
+@router.get("/courses/{course}/{module}/{index}/pgn")
+def course_pgn(course: str, module: str, index: int):
+    """One course position as a truncated puzzle PGN: one half-move before the solving position (the opponent's
+    lead-in move first), then the solution and the rest of the source. For the teacher panel."""
+    from . import course_export as X
+    pgn, check = _call(X.position_pgn, course, module, index)
+    return {"pgn": pgn, "check": check}
+
+
 # ---------------------------------------------------------------------------- students
 @router.get("/students/{student}/progress")
 def student_progress(student: str, course: str | None = None):
