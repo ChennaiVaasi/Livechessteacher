@@ -120,7 +120,8 @@ def export_all(out_dir: str = DEFAULT_OUT, skip: set[str] = SKIP) -> dict:
             for i in range(len(games)):
                 try:
                     p = C.position(c["id"], m["id"], i)
-                    if p["fen"].split(" ")[0] == chess.STARTING_BOARD_FEN and not p.get("prev_fen"):
+                    if p["kind"] != "position" or (p["fen"].split(" ")[0] == chess.STARTING_BOARD_FEN
+                                                   and not p.get("prev_fen")):
                         totals["games_skipped"] += 1        # a complete game kept in a positions module
                         continue
                     g, ck = truncate(games[i], p["fen"], p.get("solution_uci"))
